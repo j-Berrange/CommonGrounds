@@ -23,14 +23,16 @@
     --vh: 100vh;
     --header-h: 56px;
     /* card shape: height / width. Wider than tall-ish, so the question text has room on a phone */
-    --ar: .9;
+    --ar: .85;                    /* card height / width on the table and the deck */
+    --mini-ar: 1.1;               /* history cards are taller than they are wide */
     --mini-w: min(24vw, 96px);
-    --mini-h: calc(var(--mini-w) * var(--ar));
-    --banner-h: 54px;             /* space kept above slot a for "You are asking" (never overlaps) */
-    --act-h: 44px;                /* Accept / Close row */
-    --deck-area-h: 64px;          /* deck label + the top of the deck peeking from the bottom edge */
+    --mini-h: calc(var(--mini-w) * var(--mini-ar));
+    --banner-h: 34px;             /* one-line "You are asking" row kept above slot a (never overlaps) */
+    --act-h: 64px;                /* Accept / Close row: 28 px gap under the card + the 36 px button */
+    --hist-top: clamp(6px, calc((var(--vh) - 760px) * .5), 28px);   /* taller phones: the history moves down a little */
+    --deck-area-h: 72px;          /* deck label + the top of the deck peeking from the bottom edge */
     /* everything on the table that is not the card: header, history row, banner, button row, deck, gaps */
-    --table-fixed: calc(var(--header-h) + var(--mini-h) + var(--banner-h) + var(--act-h) + var(--deck-area-h) + 56px);
+    --table-fixed: calc(var(--header-h) + var(--mini-h) + var(--banner-h) + var(--act-h) + var(--deck-area-h) + var(--hist-top) + 38px);
     --card-w: min(92vw, 420px, calc((var(--vh) - var(--table-fixed)) / var(--ar)));
     --deck-w: min(36vw, 150px);
     --toast-life: 3200ms;
@@ -128,12 +130,12 @@ button:disabled { cursor: default; }
     display: flex;
     justify-content: center;
     gap: 12px;
-    padding: 6px 12px 10px;
+    padding: var(--hist-top) 12px 4px;
 }
 .slot { border-radius: 14px; }
 .slot-mini {
     width: var(--mini-w);
-    aspect-ratio: 1 / var(--ar);
+    aspect-ratio: 1 / var(--mini-ar);
     border: 1.5px solid var(--line);
     border-radius: 10px;
 }
@@ -145,11 +147,11 @@ button:disabled { cursor: default; }
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
     padding: 0 0 4px;
 }
+.play-group { display: flex; flex-direction: column; align-items: center; flex: 0 0 auto; }
 .slot-a { width: var(--card-w); aspect-ratio: 1 / var(--ar); flex: 0 0 auto; }
-.table-actions { height: var(--act-h); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.table-actions { height: var(--act-h); display: flex; align-items: flex-end; justify-content: center; flex: 0 0 auto; }
 
 .intro {
     position: absolute;
@@ -190,13 +192,17 @@ button:disabled { cursor: default; }
     left: 0;
     right: 0;
     bottom: 0;
-    padding-bottom: 8px;
-    text-align: center;
+    padding: 0 4px 6px;
+    display: flex;
+    justify-content: center;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
     z-index: 2;
 }
-.qb-role { margin: 0; font-size: 22px; line-height: 1.15; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
+.qb-role { margin: 0; flex: 0 0 auto; font-size: 22px; line-height: 1.15; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
 .qb-role.answering { color: var(--accent); }
-.qb-sub { margin: 1px 0 0; font-size: 14px; line-height: 1.2; font-weight: 700; color: var(--muted); }
+.qb-sub { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; line-height: 1.2; font-weight: 700; color: var(--muted); }
 
 .action-btn {
     min-width: 140px;
@@ -224,7 +230,7 @@ button:disabled { cursor: default; }
     align-items: center;
 }
 .deck-label {
-    margin: 0 0 8px;
+    margin: 0 0 16px;
     height: 16px;
     font-size: 11px;
     font-weight: 800;
