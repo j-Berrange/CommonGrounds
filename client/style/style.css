@@ -29,9 +29,10 @@
     --mini-h: calc(var(--mini-w) * var(--mini-ar));
     --banner-h: 34px;             /* one-line "You are asking" row kept above slot a (never overlaps) */
     --act-h: 64px;                /* Accept / Close row: 28 px gap under the card + the 36 px button */
+    --hist-top: clamp(6px, calc((var(--vh) - 760px) * .5), 28px);   /* taller phones: the history moves down a little */
     --deck-area-h: 72px;          /* deck label + the top of the deck peeking from the bottom edge */
     /* everything on the table that is not the card: header, history row, banner, button row, deck, gaps */
-    --table-fixed: calc(var(--header-h) + var(--mini-h) + var(--banner-h) + var(--act-h) + var(--deck-area-h) + 44px);
+    --table-fixed: calc(var(--header-h) + var(--mini-h) + var(--banner-h) + var(--act-h) + var(--deck-area-h) + var(--hist-top) + 38px);
     --card-w: min(92vw, 420px, calc((var(--vh) - var(--table-fixed)) / var(--ar)));
     --deck-w: min(36vw, 150px);
     --toast-life: 3200ms;
@@ -129,7 +130,7 @@ button:disabled { cursor: default; }
     display: flex;
     justify-content: center;
     gap: 12px;
-    padding: 6px 12px 4px;
+    padding: var(--hist-top) 12px 4px;
 }
 .slot { border-radius: 14px; }
 .slot-mini {
@@ -145,10 +146,10 @@ button:disabled { cursor: default; }
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: center;
     padding: 0 0 4px;
 }
-/* the card sits right under the history; spare height goes under the Accept button */
+.play-group { display: flex; flex-direction: column; align-items: center; flex: 0 0 auto; }
 .slot-a { width: var(--card-w); aspect-ratio: 1 / var(--ar); flex: 0 0 auto; }
 .table-actions { height: var(--act-h); display: flex; align-items: flex-end; justify-content: center; flex: 0 0 auto; }
 
