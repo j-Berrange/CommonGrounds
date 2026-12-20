@@ -178,7 +178,27 @@ All files are theirs; none touched framework files. All pass the harness. None w
 - **Racing** (realtime): 3 tracks, gates in order, camera follows own car, minimap, own-car prediction. Check: camera rotation, drivability of the 2 tight tracks.
 - **PianoTiles** (solo): chart per spec 12.3 in `serverPrepare`; game time = song time + 2000 ms lead-in; Perfect/Good/OK 50/100/160 ms; combo ×2/×3/×4 at 10/25/50; tie-break score → maxCombo → misses → rng (no quick-draw round, a deliberate simplification to note in the README). Test song: 52 s, 280 tiles. Check: audio/tile sync, hit line at y 790.
 
-## 8. Next steps (in this order)
+## 8. Session 2 (2026-12-20): what was done and what is left
+
+**The user's new rule: the game is played on phones only. Test at Samsung Galaxy S25 (360 × 780 CSS px) and iPhone 13 (390 × 844). No desktop checks.**
+
+Done and verified in the in-app browser (commits after `7e915cd`):
+- Single player: animation #2 timing measured (c reaches d at ~410 ms, old d removed ~460 ms, #1 starts at ~230 ms); Accept/question view/Close; reshuffle toast after all 50 level-3 cards; level picker by `L`, `1/2/3`, tap and 450 ms hold; packs panel toggles, All on/off, counts, localStorage.
+- Rooms with two tabs: create/join (code input upper-cases, drops spaces), Start host-only, guest panel read-only, shared deck counts, simultaneous Accept race ("Hosty chose first."), STEAL popup, Nah banners, Close + "Waiting for Guesty…", host pack change mid-game, guest leave → lobby + toast, host leave → guest toast, duel disconnect → 15 s pause countdown → forfeit → question view, resume after reload into the question view.
+- All 14 games opened by `/?duel=<id>` at 360 × 780 with touch emulation; Quick Draw, Connect Four (column taps), Memory Race (card taps), Hoops (flick scores), Air Hockey (mallet drag) played by input. Air hockey seen flipped for player 1 in a real room.
+- README.md written (12.4 diffed identical to the spec). `.gitattributes` added.
+- Acceptance #5 (live packs.json edit + broken pack skipped), #6 (no write routes, no fs writes), #18 (temporary FirstTap game via 12.4 only: `/?duel=firstTap` works, random pick ~1/15, then removed), #19 (duplicate id and non-Minigame class: server prints the reason and does not start) all checked.
+
+Bugs fixed: question banner scrolled `#app` under the fixed card layer; packs panel lost focus on re-render; `/vendor/rapier.mjs` 404 under a dot-folder path (broke every game import); duel canvas sized during the .94 entrance scale (small, left-aligned); QuickDraw showed DRAW! during the countdown; header overflowed at 360 px; duel touch strip shrunk to `clamp(140px, 20vh, 190px)`; new `view.touch` (PianoTiles hides D F J K on touch).
+
+Testing note: the browser pane was hidden all session. Screenshots right after navigation often show the card table ghosting through the duel screen; JS proved the DOM was opaque, so it is a capture artifact. Background tabs freeze Web Animations, so for two-tab tests bring the tab you check to the front.
+
+Not verified yet (left for next):
+1. On real phones: game feel (Hoops flick range, Pool aim, Tank sticks, Racing steering), Piano Tiles audio/tile sync, the 30 s phone-lock resume outside a duel (#13), `prefers-reduced-motion` live (#16; code path checked only), room-code copy toast.
+2. Ping Pong, Sumo, Light Cycles, Tank, Head Soccer, Racing, Pool and Piano Tiles were only seen, not played by input.
+3. Long player names: the duel top bar truncates "Hosty (you)" when a game's HUD text is long (Pool, Tank).
+
+## 9. Original next steps from session 1 (kept for reference)
 
 1. **Browser-test the single player table** with the pane visible, 375 px wide and desktop:
    - re-check animation #2: c card covers the old d before d disappears; #1 starts 200 ms before #2 ends;
