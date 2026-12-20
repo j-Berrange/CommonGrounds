@@ -5,7 +5,8 @@
 // Server: Rapier world in metres (heads = dynamic balls with locked rotation and capped speed,
 // ball = dynamic ball with high restitution, ground / walls / crossbars = fixed). Head velocity
 // is steered from the held buttons. Kick = a short foot swing that gives the ball an impulse if it
-// is near the foot. The client builds no physics world: it draws interpolated snapshots.
+// is near the foot. Predicted (meta.predict): the client runs this same world and is corrected by
+// getState() from the server.
 
 import { Minigame } from './Minigame.js';
 import { loadRapier, PPM } from './util/physics.js';
@@ -51,7 +52,8 @@ export class HeadSoccer extends Minigame {
         twoEnded: false,
         assets: [],
         enabled: true,
-        interpolate: ['h0x', 'h0y', 'h1x', 'h1y', 'bx', 'by']
+        interpolate: ['h0x', 'h0y', 'h1x', 'h1y', 'bx', 'by'],
+        predict: true
     };
 
     async init() {
@@ -66,10 +68,10 @@ export class HeadSoccer extends Minigame {
         this.kickHit = [false, false];
         this.kickReady = [0, 0];        // elapsedMs when the next kick may start
         this.restMs = 0;
-        this.s = null;                  // client: latest snapshot
+        this.s = null;                  // latest snapshot (kept for reference only)
         this.pos = [{ x: 150, y: GROUND - HEAD_R }, { x: 390, y: GROUND - HEAD_R }];   // client draw state / server mirror
         this.ball = { x: W / 2, y: 430 };
-        if (!this.isServer) return;
+        if (!this.sim) return;
 
         const RAPIER = await loadRapier();
         this.RAPIER = RAPIER;
@@ -128,7 +130,7 @@ export class HeadSoccer extends Minigame {
     }
 
     onInput(playerIndex, input) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         if (playerIndex !== 0 && playerIndex !== 1) return;
         if (!input || typeof input.id !== 'string' || typeof input.down !== 'boolean') return;
         const h = this.held[playerIndex];
@@ -143,7 +145,7 @@ export class HeadSoccer extends Minigame {
         if (this.kickT[i] > 0 || this.elapsedMs < this.kickReady[i]) return;
         this.kickT[i] = KICK_MS;
         this.kickHit[i] = false;
-        this.kickReady[i] = this.elapsedMs + KICK_COOLDOWN_MS;
+        this.kickReady[i] = Math.round(this.elapsedMs + KICK_COOLDOWN_MS);
     }
 
     swing(i) {
@@ -151,7 +153,7 @@ export class HeadSoccer extends Minigame {
     }
 
     step(dt) {
-        if (!this.isServer || !this.world) return;
+        if (!this.sim || !this.world) return;
         const t = this.elapsedMs;
         if (this.phase === 'count') {
             if (t >= this.pe) this.phase = 'play';
@@ -162,7 +164,7 @@ export class HeadSoccer extends Minigame {
                 if (this.matchOver) { this.phase = 'done'; return; }
                 this.resetPositions();
                 this.phase = 'count';
-                this.pe = t + COUNT_MS;
+                this.pe = Math.round(t + COUNT_MS);
             }
             return;
         }
@@ -227,7 +229,7 @@ export class HeadSoccer extends Minigame {
         this.scores[scorer] += 1;
         this.lastScorer = scorer;
         this.phase = 'goal';
-        this.pe = this.elapsedMs + GOAL_MS;
+        this.pe = Math.round(this.elapsedMs + GOAL_MS);
         if (this.scores[scorer] >= WINS_NEEDED || (this.overtime && this.scores[0] !== this.scores[1])) this.matchOver = true;
     }
 
@@ -240,6 +242,64 @@ export class HeadSoccer extends Minigame {
             k: [Math.round(this.swing(0) * 100) / 100, Math.round(this.swing(1) * 100) / 100],
             w: this.lastScorer,
             ot: this.overtime ? 1 : 0
+        };
+    }
+
+    // ---- prediction ----
+    getState() {
+        const r3 = (v) => Math.round(v * 1000) / 1000;
+        const body = (b) => {
+            const t = b.translation(), v = b.linvel();
+            return [r3(t.x), r3(t.y), r3(v.x), r3(v.y), r3(b.angvel())];
+        };
+        return {
+            ph: this.phase, pe: Math.round(this.pe), sc: this.scores.slice(),
+            hd: [body(this.heads[0]), body(this.heads[1])],
+            bl: body(this.ballBody),
+            hl: this.held.map(h => [h.left ? 1 : 0, h.right ? 1 : 0, h.jump ? 1 : 0, h.kick ? 1 : 0]),
+            f: this.facing.slice(),
+            kt: this.kickT.map(v => Math.round(v * 100) / 100),
+            kh: this.kickHit.map(v => (v ? 1 : 0)),
+            kr: this.kickReady.map(v => Math.round(v)),
+            rm: Math.round(this.restMs * 100) / 100,
+            mo: this.matchOver ? 1 : 0,
+            w: this.lastScorer,
+            ot: this.overtime ? 1 : 0
+        };
+    }
+
+    setState(s) {
+        if (!s || !this.world) return;
+        const put = (b, a) => {
+            b.setTranslation({ x: a[0], y: a[1] }, true);
+            b.setLinvel({ x: a[2], y: a[3] }, true);
+            b.setAngvel(a[4], true);
+        };
+        put(this.heads[0], s.hd[0]);
+        put(this.heads[1], s.hd[1]);
+        put(this.ballBody, s.bl);
+        this.phase = s.ph;
+        this.pe = s.pe;
+        this.scores = s.sc.slice();
+        for (const i of [0, 1]) {
+            const h = s.hl[i];
+            this.held[i] = { left: !!h[0], right: !!h[1], jump: !!h[2], kick: !!h[3] };
+            this.kickHit[i] = !!s.kh[i];
+        }
+        this.facing = s.f.slice();
+        this.kickT = s.kt.slice();
+        this.kickReady = s.kr.slice();
+        this.restMs = s.rm;
+        this.matchOver = !!s.mo;
+        this.lastScorer = s.w;
+        this.overtime = !!s.ot;
+        this.syncPositions();
+    }
+
+    visualState() {
+        return {
+            h0: [this.pos[0].x, this.pos[0].y], h1: [this.pos[1].x, this.pos[1].y],
+            ball: [this.ball.x, this.ball.y]
         };
     }
 
@@ -329,36 +389,41 @@ export class HeadSoccer extends Minigame {
         ctx.strokeStyle = colors.ink; ctx.lineWidth = 5;
         ctx.beginPath(); ctx.moveTo(0, GROUND); ctx.lineTo(W, GROUND); ctx.stroke();
 
-        const s = this.s;
-        if (!s) return;
-        const heads = [{ x: s.h0x, y: s.h0y }, { x: s.h1x, y: s.h1y }];
+        if (!this.world) return;
+        const ph = this.phase;
+        const heads = [0, 1].map((i) => {
+            const [x, y] = this.vis('h' + i, this.pos[i].x, this.pos[i].y);
+            return { x, y };
+        });
 
         for (const i of [0, 1]) {
-            const h = heads[i], f = (s.f && s.f[i]) || (i === 0 ? 1 : -1), sw = (s.k && s.k[i]) || 0;
+            const h = heads[i], f = this.facing[i], sw = this.swing(i);
             const foot = footPos(h.x, h.y, f, sw);
             circle(ctx, foot.x, foot.y, FOOT_R, colors.ink);
             circle(ctx, h.x, h.y, HEAD_R, pc(i), colors.ink, 4);
             // eye looks the way the head faces
             circle(ctx, h.x + f * 14, h.y - 8, 12, colors.card, colors.ink, 2);
             circle(ctx, h.x + f * 18, h.y - 8, 5, colors.ink);
-            if (i === me && s.ph === 'count') text(ctx, view, 'YOU', h.x, h.y - HEAD_R - 22, { size: 20, color: pc(i) });
+            if (i === me && ph === 'count') text(ctx, view, 'YOU', h.x, h.y - HEAD_R - 22, { size: 20, color: pc(i) });
         }
 
         // ball: rolls a little as it moves
-        const rot = (s.bx + s.by * 0.6) / BALL_R;
-        circle(ctx, s.bx, s.by, BALL_R, colors.card, colors.ink, 3);
+        const [bx, by] = this.vis('ball', this.ball.x, this.ball.y);
+        const rot = (bx + by * 0.6) / BALL_R;
+        circle(ctx, bx, by, BALL_R, colors.card, colors.ink, 3);
         for (let k = 0; k < 3; k++) {
             const a = rot + k * (Math.PI * 2 / 3);
-            circle(ctx, s.bx + Math.cos(a) * 11, s.by + Math.sin(a) * 11, 4.5, colors.ink);
+            circle(ctx, bx + Math.cos(a) * 11, by + Math.sin(a) * 11, 4.5, colors.ink);
         }
 
         let big = '', small = '', col = colors.ink;
-        if (s.ph === 'goal' || (s.ph === 'done' && s.w !== null && s.w !== undefined)) {
+        const w = this.lastScorer;
+        if (ph === 'goal' || (ph === 'done' && w !== null && w !== undefined)) {
             big = 'Goal!';
-            if (s.w !== null && s.w !== undefined) { small = s.w === me ? 'You score' : `${this.playerNames[s.w]} scores`; col = pc(s.w); }
-        } else if (s.ph === 'count') {
-            big = (s.sc[0] + s.sc[1] === 0 && !s.ot) ? 'Kick off' : 'Ready';
-            small = s.ot ? 'Next goal wins' : '';
+            if (w !== null && w !== undefined) { small = w === me ? 'You score' : `${this.playerNames[w]} scores`; col = pc(w); }
+        } else if (ph === 'count') {
+            big = (this.scores[0] + this.scores[1] === 0 && !this.overtime) ? 'Kick off' : 'Ready';
+            small = this.overtime ? 'Next goal wins' : '';
         }
         if (big) {
             roundRect(ctx, 60, 250, W - 120, small ? 130 : 96, 22, colors.card, colors.ink, 3);

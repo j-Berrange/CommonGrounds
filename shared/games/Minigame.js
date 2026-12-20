@@ -27,6 +27,21 @@
 //             getProgress(); the server instance only receives reports (onReport) and decides
 //             in isFinished()/onTimeUp(). The opponent's score is shown in the top bar.
 //
+// PREDICTION (meta.predict = true, realtime only) - for fast physics games
+//   The client runs the SAME simulation as the server, so its own input shows at once:
+//   this.sim is true on the server AND on a predicting client: build the world (Rapier too) and
+//   step whenever this.sim is true. The server sends getState() (not getSnapshot) 60 times a
+//   second with ack = the last input seq it applied per player. The client then:
+//     setState(state); replays its own inputs the server has not applied yet; steps forward
+//     (step(dt) at 60 Hz) from the state's time to now; and keeps stepping every frame.
+//   getState() must hold EVERYTHING step() reads (bodies with velocities, timers, phase, targets
+//   of both players), as plain JSON; setState(s) must restore it exactly (Rapier: set translation,
+//   linvel, angvel of every body). Smoothing: visualState() returns { key: [x, y] or [x, y, angle] }
+//   for every moving thing drawn; after a correction the framework keeps the difference and lets
+//   it fade out in ~100 ms. render() draws through this.vis(key, x, y[, angle]) to get the smoothed
+//   position. onInput() on the client is called with the player's own index: apply it to the sim
+//   exactly as the server does. render() may still read view.now; this.elapsedMs is the sim time.
+//
 // WHAT THE CLIENT FRAMEWORK CALLS, PER KIND
 //   every input     client: input = prepareInput(input); onInput(playerIndex, input) locally
 //                   (prediction / solo play), then sends it to the server (not for solo).
@@ -76,8 +91,9 @@
 //   render(ctx, view) draws the whole 540 x 960 arena in canonical coordinates; the framework
 //   already rotated the context for player 1 in twoEnded games (view.flipped = true). Use
 //   util/draw.js text() so text stays upright. view.colors: bg, ink, muted, line, card, panel,
-//   p1, p2, accent. The top bar (names, scores from this.scores, time left, getHud()) is drawn
-//   by the framework, not by the game.
+//   p1, p2, accent. view.touch is true on touch devices (pointer: coarse): use it to leave out
+//   keyboard hints there. The top bar (names, scores from this.scores, time left, getHud()) is
+//   drawn by the framework, not by the game.
 //
 // ASSETS (client)
 //   loadAssets(api): api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>";
@@ -119,7 +135,8 @@ export class Minigame {
         twoEnded: false,            // true = player 1 sees the arena rotated 180° (own side at the bottom)
         assets: [],                 // files in shared/minigameFiles/<id>/ the client must load before duelReady
         enabled: true,              // false = never picked at random (work in progress)
-        interpolate: []             // realtime: top-level snapshot keys whose numbers are blended between snapshots
+        interpolate: [],            // realtime: top-level snapshot keys whose numbers are blended between snapshots
+        predict: false              // realtime: the client runs the simulation too (see PREDICTION)
     };
 
     // ---- server side (prepare once at startup) ----
@@ -135,6 +152,10 @@ export class Minigame {
         this.playerIndex = playerIndex;        // null on the server
         this.extra = extra || {};
         this.isServer = isServer;
+        const meta = this.constructor.meta || {};
+        // true where step() runs the simulation: the server, and a predicting client
+        this.sim = !!isServer || (meta.kind === 'realtime' && !!meta.predict);
+        this._vis = {};                        // predict: visual correction offsets per key (client)
         this.rng = makeRng(seed);              // seeded random, never Math.random inside a game
         this.scores = [0, 0];
         this.elapsedMs = 0;
@@ -173,6 +194,20 @@ export class Minigame {
         }
     }
 
+    // ---- prediction (meta.predict) ----
+    /** Server: full simulation state as plain JSON. Default: the snapshot. */
+    getState() { return this.getSnapshot(); }
+    /** Client: restore the simulation exactly to a getState() result. Default: applySnapshot. */
+    setState(state) { this.applySnapshot(state); }
+    /** Client: { key: [x, y] or [x, y, angle] } of everything drawn that moves, or null. */
+    visualState() { return null; }
+    /** Client: a drawn position with the fading correction added. */
+    vis(key, x, y, a) {
+        const o = this._vis[key];
+        if (!o) return a === undefined ? [x, y] : [x, y, a];
+        return a === undefined ? [x + o[0], y + o[1]] : [x + o[0], y + o[1], a + (o[2] || 0)];
+    }
+
     /** Solo games: { score, done, ... } shown to the opponent and reported to the server. */
     getProgress() { return null; }
 
@@ -206,7 +241,7 @@ export class Minigame {
     // ---- client only ----
     /** api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>" */
     async loadAssets(api) { }
-    /** view: { width: 540, height: 960, alpha, now, serverNow, playerIndex, colors, flipped, paused } */
+    /** view: { width: 540, height: 960, alpha, now, serverNow, playerIndex, colors, flipped, paused, touch } */
     render(ctx, view) { }
     /** Free physics worlds, audio, timers. */
     destroy() { }

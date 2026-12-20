@@ -61,6 +61,9 @@ export class PacksPanel {
      */
     render({ packs, active, collapsed, readOnly }) {
         this.note.hidden = !readOnly;
+        // re-rendering replaces every control: remember which one had focus and restore it after
+        const focused = document.activeElement;
+        const focusKey = focused && this.groupsEl.contains(focused) ? focused.dataset.focusKey : null;
         this.groupsEl.replaceChildren();
         if (!packs.length) {
             const p = document.createElement('p');
@@ -81,6 +84,7 @@ export class PacksPanel {
             const ul = g.querySelector('.pack-list');
             const isCollapsed = collapsed.has(category);
             g.querySelector('.pack-group-name').textContent = category;
+            toggle.dataset.focusKey = `cat:${category}`;
             toggle.setAttribute('aria-expanded', String(!isCollapsed));
             sign.textContent = isCollapsed ? '+' : '–';
             ul.hidden = isCollapsed;
@@ -97,6 +101,7 @@ export class PacksPanel {
                 const all = g.querySelector('.all-toggle');
                 const allOn = list.every(p => active.has(p.id));
                 all.hidden = false;
+                all.dataset.focusKey = `all:${category}`;
                 all.disabled = readOnly;
                 all.textContent = allOn ? 'All off' : 'All on';
                 all.addEventListener('click', () => this.onToggle(list.map(p => p.id), !allOn));
@@ -113,10 +118,15 @@ export class PacksPanel {
                 sw.setAttribute('aria-pressed', String(on));
                 sw.setAttribute('aria-label', `${p.name} ${on ? 'on' : 'off'}`);
                 sw.disabled = readOnly;
+                sw.dataset.focusKey = `pack:${p.id}`;
                 sw.addEventListener('click', () => this.onToggle([p.id], !on));
                 ul.appendChild(li);
             }
             this.groupsEl.appendChild(g);
+        }
+        if (focusKey) {
+            const again = [...this.groupsEl.querySelectorAll('[data-focus-key]')].find(el => el.dataset.focusKey === focusKey);
+            if (again && !again.disabled) again.focus({ preventScroll: true });
         }
     }
 }

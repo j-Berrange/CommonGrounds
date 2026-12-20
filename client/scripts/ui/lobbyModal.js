@@ -40,7 +40,8 @@ export class LobbyModal {
             { el: card, keyframes: [{ opacity: 0, transform: 'translateY(18px) scale(.97)' }, { opacity: 1, transform: 'none' }], duration: 360, easing: EASE.out },
             { el: scrim, keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 320, easing: EASE.out }
         ]]);
-        const first = this.views[view].querySelector('input, button:not(:disabled)');
+        // never a text field: focusing one pops the phone keyboard over the menu
+        const first = this.views[view].querySelector('button:not(:disabled)');
         if (first) setTimeout(() => first.focus({ preventScroll: true }), 30);
     }
 
@@ -75,7 +76,7 @@ export class LobbyModal {
                 onStart: () => { from.hidden = true; to.hidden = false; }
             }
         ], 160);
-        const first = to.querySelector('input, button:not(:disabled)');
+        const first = to.querySelector('button:not(:disabled)');
         if (first) setTimeout(() => first.focus({ preventScroll: true }), 60);
     }
 

@@ -36,7 +36,8 @@ export class Sumo extends Minigame {
         twoEnded: false,
         assets: [],
         enabled: true,
-        interpolate: ['pk', 'r']
+        interpolate: ['pk', 'r'],
+        predict: true
     };
 
     init() {
@@ -52,14 +53,7 @@ export class Sumo extends Minigame {
         this.dashReadyAt = [0, 0];
         this.last = null;               // { w, why } of the last finished round
         this.over = false;
-        // client-only
-        this.cd = [0, 0];               // cooldown remaining ms from the snapshot
-        this.localStick = { x: 0, y: 0 };
-        this.localReadyAt = 0;
-        this.pred = null;
-        this._rn = null;
-        this._round = 0;
-        if (this.isServer) this.startRound(0);
+        if (this.sim) this.startRound(0);
     }
 
     startRound(at) {
@@ -85,18 +79,10 @@ export class Sumo extends Minigame {
             const l = Math.hypot(x, y);
             if (l > 1) { x /= l; y /= l; }
             if (l < 0.12) { x = 0; y = 0; }
-            if (this.isServer) this.stick[playerIndex] = { x, y };
-            else if (playerIndex === this.playerIndex) this.localStick = { x, y };
+            if (this.sim) this.stick[playerIndex] = { x, y };
         } else if (input.id === 'dash') {
+            if (!this.sim) return;
             const down = input.down === true;
-            if (!this.isServer) {
-                if (playerIndex === this.playerIndex && down && !this._localDown && this.elapsedMs >= this.localReadyAt && this.phase === 'play') {
-                    this.localReadyAt = this.elapsedMs + DASH_CD_MS;
-                    this._dashKick = true;
-                }
-                if (playerIndex === this.playerIndex) this._localDown = down;
-                return;
-            }
             const was = this.dashHeld[playerIndex];
             this.dashHeld[playerIndex] = down;
             if (down && !was) this.tryDash(playerIndex);
@@ -123,9 +109,9 @@ export class Sumo extends Minigame {
         this.dashReadyAt[p] = this.elapsedMs + DASH_CD_MS;
     }
 
-    // ---------------------------------------------------------------- server simulation
+    // ---------------------------------------------------------------- simulation (server and predicting client)
     step(dtMs) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         const dt = dtMs / 1000, now = this.elapsedMs;
         if (this.phase === 'banner') {
             if (now >= this.phaseEnd) { this.phase = 'play'; this.roundStart = now; }
@@ -149,12 +135,13 @@ export class Sumo extends Minigame {
         const out0 = d[0] > this.platR, out1 = d[1] > this.platR;
         if (out0 || out1) {
             let w;
-            if (out0 && out1) w = d[0] === d[1] ? (this.rng() < 0.5 ? 0 : 1) : (d[0] < d[1] ? 0 : 1);
+            // exact ties go to player 0 (no rng here: the client's rng state is not synced)
+            if (out0 && out1) w = d[0] <= d[1] ? 0 : 1;
             else w = out0 ? 1 : 0;
             return this.endRound(w, 'out');
         }
         if (t >= ROUND_MS) {
-            const w = d[0] === d[1] ? (this.rng() < 0.5 ? 0 : 1) : (d[0] < d[1] ? 0 : 1);
+            const w = d[0] <= d[1] ? 0 : 1;
             this.endRound(w, 'time');
         }
     }
@@ -225,6 +212,47 @@ export class Sumo extends Minigame {
         };
     }
 
+    // ---------------------------------------------------------------- prediction
+    getState() {
+        const r3 = (v) => Math.round(v * 1000) / 1000;
+        return {
+            pos: this.pos.map(p => [r3(p.x), r3(p.y)]),
+            vel: this.vel.map(v => [r3(v.x), r3(v.y)]),
+            st: this.stick.map(s => [r3(s.x), r3(s.y)]),
+            dh: this.dashHeld.map(d => !!d),
+            dr: this.dashReadyAt.map(r3),
+            r: r3(this.platR),
+            ph: this.phase,
+            pe: r3(this.phaseEnd),
+            rs: r3(this.roundStart),
+            rd: this.round,
+            sc: this.scores.slice(),
+            lr: this.last ? { w: this.last.w, why: this.last.why } : null,
+            ov: this.over ? 1 : 0
+        };
+    }
+
+    setState(s) {
+        if (!s) return;
+        this.pos = s.pos.map(p => ({ x: p[0], y: p[1] }));
+        this.vel = s.vel.map(v => ({ x: v[0], y: v[1] }));
+        this.stick = s.st.map(v => ({ x: v[0], y: v[1] }));
+        this.dashHeld = s.dh.slice();
+        this.dashReadyAt = s.dr.slice();
+        this.platR = s.r;
+        this.phase = s.ph;
+        this.phaseEnd = s.pe;
+        this.roundStart = s.rs;
+        this.round = s.rd;
+        this.scores = s.sc.slice();
+        this.last = s.lr ? { w: s.lr.w, why: s.lr.why } : null;
+        this.over = !!s.ov;
+    }
+
+    visualState() {
+        return { p0: [this.pos[0].x, this.pos[0].y], p1: [this.pos[1].x, this.pos[1].y] };
+    }
+
     // ---------------------------------------------------------------- client
     applySnapshot(s) {
         if (!s) return;
@@ -240,10 +268,11 @@ export class Sumo extends Minigame {
         this.phase = ['banner', 'play', 'result', 'done'][s.ph] || 'banner';
         this.phaseEnd = s.until || 0;
         this.roundStart = s.rs || 0;
-        if (s.rd !== this.round) this.localReadyAt = 0;
         this.round = s.rd || this.round;
         if (Array.isArray(s.sc)) this.scores = s.sc;
-        if (Array.isArray(s.cd)) this.cd = s.cd;
+        if (Array.isArray(s.cd)) {
+            for (let i = 0; i < 2; i++) this.dashReadyAt[i] = this.elapsedMs + s.cd[i];
+        }
         this.last = s.lr || this.last;
     }
 
@@ -282,31 +311,10 @@ export class Sumo extends Minigame {
     render(ctx, view) {
         const { colors } = view;
         const me = view.playerIndex ?? 0, other = 1 - me;
-        const now = view.now ?? 0;
-        const dtS = this._rn == null ? 0 : clamp((now - this._rn) / 1000, 0, 0.05);
-        this._rn = now;
-
-        // own puck: predicted from the local stick, eased toward the (extrapolated) server position
-        const srv = this.pos[me], sv = this.vel[me];
-        if (!this.pred || this.phase !== 'play' || Math.hypot(this.pred.x - srv.x, this.pred.y - srv.y) > 160) {
-            this.pred = { x: srv.x, y: srv.y, vx: sv.x, vy: sv.y };
-        } else {
-            const k = Math.min(1, ACCEL * dtS);
-            this.pred.vx += (this.localStick.x * MAX_V - this.pred.vx) * k;
-            this.pred.vy += (this.localStick.y * MAX_V - this.pred.vy) * k;
-            if (this._dashKick) {
-                const s = this.localStick, l = Math.hypot(s.x, s.y);
-                if (l > 0.2) { this.pred.vx += s.x / l * DASH_V; this.pred.vy += s.y / l * DASH_V; }
-            }
-            this.pred.x += this.pred.vx * dtS;
-            this.pred.y += this.pred.vy * dtS;
-            const tx = srv.x + sv.x * 0.1, ty = srv.y + sv.y * 0.1;
-            const c = Math.min(1, 7 * dtS);
-            this.pred.x += (tx - this.pred.x) * c;
-            this.pred.y += (ty - this.pred.y) * c;
-        }
-        this._dashKick = false;
-        const myPos = this.pred;
+        const now = this.elapsedMs;           // simulation time
+        const [mx, my] = this.vis('p' + me, this.pos[me].x, this.pos[me].y);
+        const [ox, oy] = this.vis('p' + other, this.pos[other].x, this.pos[other].y);
+        const myPos = { x: mx, y: my };
 
         // background and platform
         ctx.fillStyle = colors.panel;
@@ -326,7 +334,7 @@ export class Sumo extends Minigame {
             circle(ctx, pos.x, pos.y, rr * 0.5, null, colors.ink, 3);
             if (isMe && sc === 1) {
                 // dash cooldown ring
-                const rem = Math.max(this.cd[me] || 0, this.localReadyAt - this.elapsedMs, 0);
+                const rem = Math.max(this.dashReadyAt[me] - this.elapsedMs, 0);
                 const frac = clamp(1 - rem / DASH_CD_MS, 0, 1);
                 ctx.save();
                 ctx.lineWidth = 6;
@@ -338,7 +346,7 @@ export class Sumo extends Minigame {
                 ctx.restore();
             }
         };
-        drawPuck(this.pos[other], other === 0 ? colors.p1 : colors.p2, false);
+        drawPuck({ x: ox, y: oy },other === 0 ? colors.p1 : colors.p2, false);
         drawPuck(myPos, me === 0 ? colors.p1 : colors.p2, true);
         text(ctx, view, 'YOU', myPos.x, myPos.y + PUCK_R + 28, { size: 18, color: colors.muted });
 

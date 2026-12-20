@@ -3,6 +3,7 @@
 // Rapier: puck = dynamic ball, mallets = kinematic position-based bodies moved with a capped
 // speed toward the pointer (so a teleporting pointer cannot smash the puck through a wall).
 // First to 5 goals. 2 min cap: higher score; tie -> sudden death (next goal wins); final tie: rng.
+// Predicted (meta.predict): each client runs this same Rapier world and is corrected by getState().
 
 import { Minigame } from './Minigame.js';
 import { loadRapier, addBoxWalls, toM, toPx } from './util/physics.js';
@@ -31,7 +32,8 @@ export class AirHockey extends Minigame {
         twoEnded: true,
         assets: [],
         enabled: true,
-        interpolate: ['puck', 'mallets']
+        interpolate: ['puck', 'mallets'],
+        predict: true
     };
 
     async init() {
@@ -41,11 +43,7 @@ export class AirHockey extends Minigame {
         this.puckPos = [W / 2, MID];
         this.mallets = [{ x: W / 2, y: H - 110 }, { x: W / 2, y: 110 }];
         this.targets = [{ x: W / 2, y: H - 110 }, { x: W / 2, y: 110 }];
-        // client-only
-        this.local = null;              // own pointer, clamped to own half
-        this.myPos = null;              // own mallet as drawn (predicted)
-        this._rn = null;
-        if (!this.isServer) return;
+        if (!this.sim) return;
 
         const RAPIER = await loadRapier();
         this.RAPIER = RAPIER;
@@ -99,8 +97,7 @@ export class AirHockey extends Minigame {
         const x = Number(input.x), y = Number(input.y);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         const c = AirHockey.clampToHalf(playerIndex, clamp(x, 0, W), clamp(y, 0, H));
-        if (this.isServer) this.targets[playerIndex] = c;
-        else if (playerIndex === this.playerIndex) this.local = c;
+        if (this.sim) this.targets[playerIndex] = c;
     }
 
     // ---------------------------------------------------------------- server simulation
@@ -192,6 +189,45 @@ export class AirHockey extends Minigame {
         };
     }
 
+    // ---------------------------------------------------------------- prediction
+    getState() {
+        const p = this.puckBody.translation(), v = this.puckBody.linvel();
+        const r3 = (x) => Math.round(x * 1000) / 1000;
+        return {
+            pb: [r3(p.x), r3(p.y), r3(v.x), r3(v.y)],
+            pp: [r1(this.puckPos[0]), r1(this.puckPos[1])],
+            m: this.mallets.map(m => [r1(m.x), r1(m.y)]),
+            tg: this.targets.map(t => [r1(t.x), r1(t.y)]),
+            sc: this.scores.slice(),
+            gp: Math.round(this.pauseUntil),
+            gs: this.lastScorer,
+            ot: this.overtime ? 1 : 0
+        };
+    }
+
+    setState(s) {
+        if (!s || !this.world) return;
+        this.puckBody.setTranslation({ x: s.pb[0], y: s.pb[1] }, true);
+        this.puckBody.setLinvel({ x: s.pb[2], y: s.pb[3] }, true);
+        this.puckBody.setAngvel(0, true);
+        this.puckPos = s.pp.slice();
+        for (let p = 0; p < 2; p++) {
+            this.mallets[p] = { x: s.m[p][0], y: s.m[p][1] };
+            this.targets[p] = { x: s.tg[p][0], y: s.tg[p][1] };
+            const t = { x: toM(s.m[p][0]), y: toM(s.m[p][1]) };
+            this.malletBodies[p].setTranslation(t, true);
+            this.malletBodies[p].setNextKinematicTranslation(t);
+        }
+        this.scores = s.sc.slice();
+        this.pauseUntil = s.gp;
+        this.lastScorer = s.gs;
+        this.overtime = !!s.ot;
+    }
+
+    visualState() {
+        return { puck: this.puckPos.slice(), m0: [this.mallets[0].x, this.mallets[0].y], m1: [this.mallets[1].x, this.mallets[1].y] };
+    }
+
     // ---------------------------------------------------------------- client
     applySnapshot(s) {
         if (!s) return;
@@ -245,23 +281,7 @@ export class AirHockey extends Minigame {
     render(ctx, view) {
         const { colors } = view;
         const me = view.playerIndex ?? 0;
-        const now = view.now ?? 0;
-
-        // own mallet: predicted from the local pointer, same capped speed as the server
-        const dtS = this._rn == null ? 0 : clamp((now - this._rn) / 1000, 0, 0.05);
-        this._rn = now;
-        const srv = this.mallets[me];
-        if (!this.myPos) this.myPos = { x: srv.x, y: srv.y };
-        if (this.local) {
-            const dx = this.local.x - this.myPos.x, dy = this.local.y - this.myPos.y, d = Math.hypot(dx, dy);
-            const step = MALLET_SPEED * dtS;
-            if (d <= step) { this.myPos.x = this.local.x; this.myPos.y = this.local.y; }
-            else if (d > 0) { this.myPos.x += dx / d * step; this.myPos.y += dy / d * step; }
-        }
-        if (!this.local || Math.hypot(this.myPos.x - srv.x, this.myPos.y - srv.y) > 220) {
-            this.myPos.x += (srv.x - this.myPos.x) * 0.2;
-            this.myPos.y += (srv.y - this.myPos.y) * 0.2;
-        }
+        const now = this.elapsedMs;
 
         ctx.fillStyle = colors.bg;
         ctx.fillRect(0, 0, W, H);
@@ -282,15 +302,17 @@ export class AirHockey extends Minigame {
 
         // mallets
         const other = me === 0 ? 1 : 0;
-        const drawMallet = (pos, col) => {
-            circle(ctx, pos.x, pos.y, MALLET_R, col, colors.ink, 4);
-            circle(ctx, pos.x, pos.y, MALLET_R * 0.45, null, colors.ink, 3);
+        const drawMallet = (p, col) => {
+            const [x, y] = this.vis('m' + p, this.mallets[p].x, this.mallets[p].y);
+            circle(ctx, x, y, MALLET_R, col, colors.ink, 4);
+            circle(ctx, x, y, MALLET_R * 0.45, null, colors.ink, 3);
         };
-        drawMallet(this.mallets[other], other === 0 ? colors.p1 : colors.p2);
-        drawMallet(this.myPos, me === 0 ? colors.p1 : colors.p2);
+        drawMallet(other, other === 0 ? colors.p1 : colors.p2);
+        drawMallet(me, me === 0 ? colors.p1 : colors.p2);
         // puck
-        circle(ctx, this.puckPos[0], this.puckPos[1], PUCK_R, colors.ink);
-        circle(ctx, this.puckPos[0], this.puckPos[1], PUCK_R * 0.5, null, colors.muted, 2);
+        const [px, py] = this.vis('puck', this.puckPos[0], this.puckPos[1]);
+        circle(ctx, px, py, PUCK_R, colors.ink);
+        circle(ctx, px, py, PUCK_R * 0.5, null, colors.muted, 2);
 
         // banners
         if (now < this.pauseUntil && this.lastScorer >= 0) {

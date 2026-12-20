@@ -22,9 +22,16 @@
     --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --vh: 100vh;
     --header-h: 56px;
-    --mini-w: min(22vw, 92px);
-    --mini-h: calc(var(--mini-w) * 1.4);
-    --card-w: min(74vw, 320px, calc((var(--vh) - var(--mini-h) - 330px) / 1.4));
+    /* card shape: height / width. Wider than tall-ish, so the question text has room on a phone */
+    --ar: .9;
+    --mini-w: min(24vw, 96px);
+    --mini-h: calc(var(--mini-w) * var(--ar));
+    --banner-h: 54px;             /* space kept above slot a for "You are asking" (never overlaps) */
+    --act-h: 44px;                /* Accept / Close row */
+    --deck-area-h: 64px;          /* deck label + the top of the deck peeking from the bottom edge */
+    /* everything on the table that is not the card: header, history row, banner, button row, deck, gaps */
+    --table-fixed: calc(var(--header-h) + var(--mini-h) + var(--banner-h) + var(--act-h) + var(--deck-area-h) + 56px);
+    --card-w: min(92vw, 420px, calc((var(--vh) - var(--table-fixed)) / var(--ar)));
     --deck-w: min(36vw, 150px);
     --toast-life: 3200ms;
 }
@@ -60,6 +67,7 @@ button:disabled { cursor: default; }
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    overflow: clip;     /* the cards live in a fixed layer: #app must never scroll (focus or overflow) */
 }
 
 /* ------------------------------------------------------------------ header (5.1) */
@@ -100,6 +108,13 @@ button:disabled { cursor: default; }
 .pill:hover:not(:disabled), .pill[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
 .pill:disabled { opacity: .35; }
 .pill.small { height: 26px; padding: 0 10px; font-size: 12px; border-width: 1.5px; }
+/* narrow phones (Galaxy S25 is 360 CSS px wide): the header must fit in one row */
+@media (max-width: 400px) {
+    .topbar { padding-left: 10px; padding-right: 10px; gap: 6px; }
+    .wordmark { font-size: 17px; }
+    .top-actions { gap: 5px; }
+    .pill { padding: 0 10px; font-size: 13px; }
+}
 
 /* ------------------------------------------------------------------ card table (5.2, 5.3) */
 .screen { flex: 1 1 auto; min-height: 0; }
@@ -113,12 +128,12 @@ button:disabled { cursor: default; }
     display: flex;
     justify-content: center;
     gap: 12px;
-    padding: 6px 12px 0;
+    padding: 6px 12px 10px;
 }
 .slot { border-radius: 14px; }
 .slot-mini {
     width: var(--mini-w);
-    aspect-ratio: 5 / 7;
+    aspect-ratio: 1 / var(--ar);
     border: 1.5px solid var(--line);
     border-radius: 10px;
 }
@@ -130,11 +145,11 @@ button:disabled { cursor: default; }
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
-    padding: 8px 0;
+    gap: 8px;
+    padding: 0 0 4px;
 }
-.slot-a { width: var(--card-w); aspect-ratio: 5 / 7; flex: 0 0 auto; }
-.table-actions { height: 50px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.slot-a { width: var(--card-w); aspect-ratio: 1 / var(--ar); flex: 0 0 auto; }
+.table-actions { height: var(--act-h); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 
 .intro {
     position: absolute;
@@ -166,20 +181,32 @@ button:disabled { cursor: default; }
     50% { transform: translateY(10px); }
 }
 
-.question-banner { text-align: center; z-index: 2; }
-.qb-role { margin: 0; font-size: 22px; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
+/* the banner row always takes its height, so slot a (and the card on it) never moves
+   and the banner can never sit on top of the history cards */
+.slot-a-wrap { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; }
+.banner-space { height: var(--banner-h); width: 100%; position: relative; }
+.question-banner {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding-bottom: 8px;
+    text-align: center;
+    z-index: 2;
+}
+.qb-role { margin: 0; font-size: 22px; line-height: 1.15; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
 .qb-role.answering { color: var(--accent); }
-.qb-sub { margin: 2px 0 0; font-size: 14px; font-weight: 700; color: var(--muted); }
+.qb-sub { margin: 1px 0 0; font-size: 14px; line-height: 1.2; font-weight: 700; color: var(--muted); }
 
 .action-btn {
-    min-width: 150px;
-    height: 46px;
-    padding: 0 26px;
-    border-radius: 12px;
+    min-width: 140px;
+    height: 36px;
+    padding: 0 24px;
+    border-radius: 10px;
     border: 1.5px solid var(--ink);
     background: var(--ink);
     color: var(--card);
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 900;
     letter-spacing: -.01em;
     transition: opacity 180ms var(--ease-out-expo), background 180ms var(--ease-out-expo);
@@ -191,13 +218,13 @@ button:disabled { cursor: default; }
     position: relative;
     z-index: 11;
     flex: 0 0 auto;
-    height: 96px;
+    height: var(--deck-area-h);
     display: flex;
     flex-direction: column;
     align-items: center;
 }
 .deck-label {
-    margin: 0 0 14px;
+    margin: 0 0 8px;
     height: 16px;
     font-size: 11px;
     font-weight: 800;
@@ -208,7 +235,7 @@ button:disabled { cursor: default; }
 .deck {
     position: relative;
     width: var(--deck-w);
-    aspect-ratio: 5 / 7;
+    aspect-ratio: 1 / var(--ar);
     cursor: pointer;
     touch-action: none;
     user-select: none;
@@ -231,18 +258,57 @@ button:disabled { cursor: default; }
     border-radius: 9px;
     border: 1.5px solid rgba(255, 255, 255, .16);
 }
+/* the name on every deck card, near the top: only the top of the deck shows above the screen edge */
+.deck-card::before {
+    content: "Common Grounds";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 15px;
+    text-align: center;
+    color: var(--card);
+    font-size: 14px;
+    font-weight: 900;
+    letter-spacing: -.02em;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 200ms var(--ease-out-expo);
+}
+.deck-card.top::before { opacity: 1; }
 .deck.disabled { cursor: default; }
 .deck.disabled .deck-card { background: #4a4844; }
-.deck-hold {
+
+/* options button: bottom left, opens the level picker */
+.options-btn {
     position: absolute;
-    left: 12%;
-    right: 12%;
-    top: -12px;
-    height: 4px;
-    border-radius: 4px;
+    left: 12px;
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border-radius: 12px;
+    border: 1.5px solid var(--ink);
+    background: var(--bg);
+    transition: background 180ms var(--ease-out-expo), color 180ms var(--ease-out-expo);
+}
+.options-btn svg { width: 22px; height: 22px; }
+.options-btn[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
+.options-btn:disabled { opacity: .35; }
+.options-level {
+    position: absolute;
+    right: -6px;
+    top: -6px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 9px;
     background: var(--accent);
-    transform: scaleX(0);
-    transform-origin: 0 50%;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 900;
+    line-height: 18px;
 }
 
 /* ------------------------------------------------------------------ cards */
@@ -258,9 +324,10 @@ button:disabled { cursor: default; }
     position: absolute;
     left: 0;
     top: 0;
-    aspect-ratio: 5 / 7;
+    aspect-ratio: 1 / var(--ar);
     transform-origin: 0 0;
     perspective: 1200px;
+    container-type: inline-size;     /* text sizes follow the card width (cqw) */
     --lvl: var(--l1);
 }
 .card-inner {
@@ -322,14 +389,14 @@ button:disabled { cursor: default; }
     margin: 0;
     display: flex;
     align-items: center;
-    font-size: clamp(1.3rem, 5.4vw, 1.8rem);
+    font-size: clamp(15px, 7cqw, 30px);
     font-weight: 800;
     line-height: 1.18;
     letter-spacing: -.02em;
     overflow-wrap: anywhere;
 }
-.card-text.long { font-size: clamp(1.1rem, 4.4vw, 1.45rem); }
-.card-text.xlong { font-size: clamp(1rem, 3.8vw, 1.2rem); }
+.card-text.long { font-size: clamp(13px, 5.6cqw, 24px); }
+.card-text.xlong { font-size: clamp(12px, 4.6cqw, 20px); }
 .card-bottom { height: 18px; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--lvl); }
 .card:not(.wild) .card-wild { display: none; }
 
@@ -354,7 +421,7 @@ button:disabled { cursor: default; }
     bottom: 0;
     z-index: 10;
     background: var(--bg);
-    padding: 18px 18px 110px;
+    padding: 18px 18px calc(var(--deck-area-h) + 16px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -610,6 +677,53 @@ button:disabled { cursor: default; }
     border-radius: 999px;
 }
 
+/* ------------------------------------------------------------------ waiting for the server (busy.js) */
+/* a spinner, delayed so a fast answer never flashes it; linear is allowed here (a progress indicator) */
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+.spinner {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2.5px solid currentColor;
+    border-right-color: transparent;
+    animation: spin 700ms linear infinite;
+}
+.spinner.big { width: 34px; height: 34px; border-width: 3.5px; }
+.is-busy { position: relative; }
+.is-busy::after {
+    content: "";
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    margin-top: -7px;
+    border-radius: 50%;
+    border: 2.5px solid currentColor;
+    border-right-color: transparent;
+    opacity: 0;
+    animation: spin 700ms linear infinite, appear 160ms var(--ease-out-expo) 180ms forwards;
+}
+button.is-busy:disabled { opacity: .8; }
+.action-btn.is-busy:disabled { background: var(--ink); color: var(--card); border-color: var(--ink); font-size: 16px; font-weight: 900; }
+.deck.is-busy::after { right: auto; left: 50%; top: 34px; margin-left: -7px; color: var(--card); z-index: 9; }
+.loading-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: rgba(244, 241, 234, .92);
+    color: var(--ink);
+    animation: appear 200ms var(--ease-out-expo);
+}
+.loading-text { margin: 0; font-size: 15px; font-weight: 800; color: var(--muted); }
+
 /* ------------------------------------------------------------------ toasts (5.10) */
 .toast-container {
     position: fixed;
@@ -715,7 +829,8 @@ body.in-duel { touch-action: none; }
 .duel-arena canvas { position: absolute; touch-action: none; display: block; }
 .duel-controls {
     flex: 0 0 auto;
-    height: min(30vh, 210px);
+    /* phones are ~9:19.5 and the arena is 9:16: every pixel of strip shrinks the arena's width */
+    height: clamp(140px, 20vh, 190px);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -786,6 +901,28 @@ body.in-duel { touch-action: none; }
 .duel-vs .p1 { color: var(--p1); }
 .duel-vs .p2 { color: var(--p2); }
 .duel-vs small { font-size: 13px; color: var(--muted); font-weight: 800; }
+.duel-lag {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--ink);
+    color: var(--bg);
+    font-size: 13px;
+    font-weight: 800;
+    white-space: nowrap;
+    pointer-events: none;
+    animation: appear 200ms var(--ease-out-expo);
+}
+.duel-lag .spinner { width: 13px; height: 13px; border-width: 2px; }
+.duel-start { margin-top: 22px; width: min(260px, 70vw); }
+.duel-ready { margin: 10px 0 0; min-height: 18px; font-size: 13px; font-weight: 800; color: var(--muted); }
 .duel-loading { margin-top: 22px; font-size: 13px; font-weight: 800; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
 .duel-count { font-size: clamp(6rem, 34vw, 10rem); font-weight: 900; letter-spacing: -.06em; line-height: 1; color: var(--ink); }
 .duel-result { margin: 0; font-size: clamp(2.4rem, 12vw, 3.6rem); font-weight: 900; letter-spacing: -.045em; line-height: 1; }

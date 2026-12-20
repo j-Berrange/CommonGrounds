@@ -6,7 +6,9 @@ import { consts } from '../shared/constant.js';
 import { Minigame, MINIGAME_KINDS, CONTROL_TYPES } from '../shared/games/Minigame.js';
 import { makeRng, randomSeed } from '../shared/games/util/random.js';
 
-const SNAPSHOT_MS = { realtime: 1000 / 30, turn: 1000 / 15, event: 1000 / 20, solo: 200 };
+// predicted realtime games (meta.predict) get the full state every tick: the client corrects its own
+// simulation with it, so a fresh state matters more than bandwidth
+const SNAPSHOT_MS = { realtime: 1000 / 30, predict: 1000 / 60 - 1, turn: 1000 / 15, event: 1000 / 20, solo: 200 };
 const MAX_STEPS_PER_TICK = 10;
 
 // ---------------------------------------------------------------------------------------
@@ -126,6 +128,9 @@ export class DuelRunner {
         this.timeUpCalled = false;
         this.overtimeEnd = null;
         this.inputWindow = [{ t: 0, n: 0 }, { t: 0, n: 0 }];
+        this.predict = this.meta.kind === 'realtime' && !!this.meta.predict;
+        this.ack = [0, 0];             // predict: last input seq applied per player (sent with each state)
+        this.queue = [];               // predict: inputs stamped with a game time still ahead of the server
     }
 
     async init() {
@@ -142,12 +147,14 @@ export class DuelRunner {
         return {
             gameId: m.id, title: m.title, goal: m.goal, kind: m.kind, howTo: m.howTo,
             seed: this.seed, playerIndex: i, extra: this.extra, playerNames: this.playerNames,
-            maxDurationMs: m.maxDurationMs, twoEnded: !!m.twoEnded
+            maxDurationMs: m.maxDurationMs, twoEnded: !!m.twoEnded,
+            ready: [this.readySet.has(0), this.readySet.has(1)], readyBy: this.readyBy || 0
         };
     }
 
     /** Sends the intro; starts anyway if a client never reports ready. */
     begin() {
+        this.readyBy = this.clock() + consts.duelReadyTimeoutMs;
         for (const i of [0, 1]) this.send(i, 'duelIntro', this.introFor(i));
         if (!this.manual) this.readyTimer = setTimeout(() => { if (!this.startAt && !this.paused) this.scheduleStart(); }, consts.duelReadyTimeoutMs);
     }
@@ -155,6 +162,9 @@ export class DuelRunner {
     ready(i) {
         if (this.ended || this.startAt) return;
         this.readySet.add(i);
+        // both intros show who has tapped Start
+        const ready = [this.readySet.has(0), this.readySet.has(1)];
+        for (const p of [0, 1]) this.send(p, 'duelReadyState', { ready });
         if (this.readySet.size >= 2 && !this.paused) this.scheduleStart();
     }
 
@@ -175,7 +185,8 @@ export class DuelRunner {
             startAt: this.startAt,
             paused: !!this.paused,
             elapsedMs: this.game ? this.game.elapsedMs : 0,
-            snapshot: this.safe(() => this.game.getSnapshot(), {})
+            snapshot: this.safe(() => (this.predict ? this.game.getState() : this.game.getSnapshot()), {}),
+            ack: this.ack.slice()
         };
     }
 
@@ -192,6 +203,7 @@ export class DuelRunner {
         while (this.acc >= dt && steps < MAX_STEPS_PER_TICK) {
             this.acc -= dt;
             steps++;
+            if (this.predict) { this.flushQueue(); if (this.ended) return; }
             this.game.elapsedMs += dt;
             if (this.meta.kind !== 'solo') {
                 if (!this.safe(() => { this.game.step(dt); return true; }, false)) return this.fallbackEnd();
@@ -203,8 +215,8 @@ export class DuelRunner {
     }
 
     maybeSnapshot(now, force = false) {
-        if (!force && now - this.lastSnapshotAt < SNAPSHOT_MS[this.meta.kind]) return;
-        const snap = this.safe(() => this.game.getSnapshot(), null);
+        if (!force && now - this.lastSnapshotAt < SNAPSHOT_MS[this.predict ? 'predict' : this.meta.kind]) return;
+        const snap = this.safe(() => (this.predict ? this.game.getState() : this.game.getSnapshot()), null);
         if (snap === null) return;
         const json = JSON.stringify(snap);
         const cap = this.overtimeEnd ?? this.meta.maxDurationMs;
@@ -212,7 +224,8 @@ export class DuelRunner {
         if (!force && this.meta.kind !== 'realtime' && json === this.lastSnapshotJson && now - this.lastSnapshotAt < 1000) return;
         this.lastSnapshotAt = now;
         this.lastSnapshotJson = json;
-        const data = { t: Math.round(this.game.elapsedMs), cap, s: snap, hud: this.safe(() => this.game.getHud(), null) };
+        const data = { t: Math.round(this.game.elapsedMs * 10) / 10, cap, s: snap, hud: this.safe(() => this.game.getHud(), null) };
+        if (this.predict) data.ack = this.ack.slice();
         for (const i of [0, 1]) this.send(i, 'duelState', data);
     }
 
@@ -251,7 +264,7 @@ export class DuelRunner {
         return true;
     }
 
-    input(i, input) {
+    input(i, input, seq, at) {
         if (this.ended || !this.started || this.paused) return;
         if (!input || typeof input !== 'object' || Array.isArray(input)) return;
         if (this.meta.kind === 'solo') return;
@@ -260,8 +273,29 @@ export class DuelRunner {
         const now = this.clock();
         if (now - w.t >= 1000) { w.t = now; w.n = 0; }
         if (++w.n > consts.duelInputsPerSecond) return;
+        // predicted games: the client stamps the game time it applied the input at (it runs a little
+        // ahead); apply it at that time, so both simulations agree on the player's own movement
+        if (this.predict && Number.isFinite(at) && at > this.game.elapsedMs) {
+            this.queue.push({ i, input, seq, at: Math.min(at, this.game.elapsedMs + 400) });
+            return;
+        }
+        this.applyInput(i, input, seq);
+    }
+
+    applyInput(i, input, seq) {
         this.safe(() => this.game.onInput(i, input));
+        if (Number.isInteger(seq) && seq > this.ack[i]) this.ack[i] = seq;
         this.checkEnd();
+    }
+
+    /** Predicted games: inputs whose time has come (before the step from the current game time). */
+    flushQueue() {
+        if (!this.queue.length) return;
+        const now = this.game.elapsedMs + 0.5;     // "at" is rounded to 0.1 ms; ticks are 16.67 ms apart
+        const due = this.queue.filter(q => q.at <= now);
+        if (!due.length) return;
+        this.queue = this.queue.filter(q => q.at > now);
+        for (const q of due) this.applyInput(q.i, q.input, q.seq);
     }
 
     report(i, report) {

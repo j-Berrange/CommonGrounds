@@ -60,6 +60,10 @@ async function runOne(G, run) {
     let snapshots = 0;
     const clients = [null, null];
     const bots = [null, null];
+    // predicted games: the client copies run the simulation too and are corrected by every state
+    const predict = G.meta.kind === 'realtime' && !!G.meta.predict;
+    const drift = { max: 0, sum: 0, n: 0 };
+    let roundTripBad = 0;
 
     const runner = new DuelRunner({
         GameClass: G, playerNames: ['Ana', 'Ben'], clock, manual: true,
@@ -69,7 +73,23 @@ async function runOne(G, run) {
                 if (i === 0) { maxSnapshotBytes = Math.max(maxSnapshotBytes, json.length); snapshots++; }
                 const copy = JSON.parse(json);
                 const c = G.meta.kind === 'solo' ? bots[i] && bots[i].soloGame : clients[i];
-                if (c) { try { c.applySnapshot(copy.s); } catch (e) { errors.push(`applySnapshot (player ${i}): ${e.stack}`); } }
+                if (c && predict) {
+                    try {
+                        // how far the client's own simulation drifted from the server in one state interval
+                        const before = c.visualState();
+                        c.setState(copy.s);
+                        c.elapsedMs = copy.t;
+                        const after = c.visualState();
+                        for (const k of Object.keys(after || {})) {
+                            if (!before || !before[k]) continue;
+                            const d = Math.hypot(after[k][0] - before[k][0], after[k][1] - before[k][1]);
+                            if (d > 140) continue;                    // a reset (goal, new round), not drift
+                            drift.max = Math.max(drift.max, d); drift.sum += d; drift.n++;
+                        }
+                        // setState must restore everything getState wrote
+                        if (i === 0 && JSON.stringify(c.getState()) !== json.slice(json.indexOf('"s":') + 4, json.lastIndexOf(',"hud"'))) roundTripBad++;
+                    } catch (e) { errors.push(`setState (player ${i}): ${e.stack}`); }
+                } else if (c) { try { c.applySnapshot(copy.s); } catch (e) { errors.push(`applySnapshot (player ${i}): ${e.stack}`); } }
             }
             if (bots[i] && type === 'duelStart') bots[i].onStart(data.startAt);
         },
@@ -116,6 +136,13 @@ async function runOne(G, run) {
     while (!result && fake < limit) {
         fake += dt;
         tick++;
+        if (predict && fake >= runner.startAt) {
+            for (const c of clients) {
+                if (!c) continue;
+                c.elapsedMs += dt;
+                try { c.step(dt); } catch (e) { errors.push(`client step: ${e.stack}`); }
+            }
+        }
         runner.tick();
         if (result) break;
         const started = fake >= runner.startAt;
@@ -134,7 +161,7 @@ async function runOne(G, run) {
                 const c = G.meta.kind === 'solo' ? bots[i].soloGame : clients[i];
                 if (!c) continue;
                 c.startAt = runner.startAt;
-                c.elapsedMs = started ? fake - runner.startAt : 0;
+                if (!predict) c.elapsedMs = started ? fake - runner.startAt : 0;
                 const view = {
                     width: 540, height: 960, alpha: 1, now: c.elapsedMs, serverNow: fake, playerIndex: i,
                     colors: COLORS, flipped: !!G.meta.twoEnded && i === 1, paused: false
@@ -154,7 +181,10 @@ async function runOne(G, run) {
     if (!result) return { ok: false, msg: `never ended (ran ${gameSeconds}s of game time)`, errors };
     if (result.winner !== 0 && result.winner !== 1) return { ok: false, msg: `bad winner ${result.winner}`, errors };
     if (errors.length) return { ok: false, msg: `${errors.length} error(s)`, errors };
-    return { ok: true, msg: `winner ${result.winner} by ${result.reason} after ${gameSeconds}s, scores ${JSON.stringify(runner.game.scores)}, ${snapshots} snapshots, max ${maxSnapshotBytes} B` };
+    const pred = predict ? `, drift avg ${(drift.sum / Math.max(1, drift.n)).toFixed(2)} px max ${drift.max.toFixed(1)} px, round-trip mismatches ${roundTripBad}` : '';
+    if (predict && roundTripBad) return { ok: false, msg: `setState does not restore getState (${roundTripBad} times)${pred}`, errors };
+    if (predict && drift.sum / Math.max(1, drift.n) > 3) return { ok: false, msg: `client simulation drifts too far from the server${pred}`, errors };
+    return { ok: true, msg: `winner ${result.winner} by ${result.reason} after ${gameSeconds}s, scores ${JSON.stringify(runner.game.scores)}, ${snapshots} snapshots, max ${maxSnapshotBytes} B${pred}` };
 }
 
 let games;

@@ -33,6 +33,7 @@ export const messageType = Object.freeze({
     questionOpen: 'questionOpen',
     questionClosed: 'questionClosed',
     duelIntro: 'duelIntro',
+    duelReadyState: 'duelReadyState',
     duelStart: 'duelStart',
     duelState: 'duelState',
     duelPaused: 'duelPaused',

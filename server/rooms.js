@@ -125,7 +125,7 @@ export class Rooms {
             case messageType.accept: return this.accept(plr, data);
             case messageType.stealAnswer: return this.stealAnswer(plr, data);
             case messageType.duelReady: return this.duelCall(plr, (d, i) => d.runner.ready(i));
-            case messageType.duelInput: return this.duelCall(plr, (d, i) => d.runner.input(i, data.input));
+            case messageType.duelInput: return this.duelCall(plr, (d, i) => d.runner.input(i, data.input, data.seq, data.at));
             case messageType.duelReport: return this.duelCall(plr, (d, i) => d.runner.report(i, data.report));
             case messageType.closeQuestion: return this.closeQuestion(plr);
             case messageType.debugDuel: return this.debugDuel(plr, data);
