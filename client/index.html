@@ -42,11 +42,14 @@
                         <path d="M20 4 V56 M6 42 L20 58 L34 42" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
                     </svg>
                 </div>
-                <div class="question-banner" id="question-banner" hidden>
-                    <p class="qb-role" id="qb-role">You are asking</p>
-                    <p class="qb-sub" id="qb-sub"></p>
+                <div class="slot-a-wrap">
+                    <!-- absolutely placed above slot a, so slot a (and the card on it) never moves -->
+                    <div class="question-banner" id="question-banner" hidden>
+                        <p class="qb-role" id="qb-role">You are asking</p>
+                        <p class="qb-sub" id="qb-sub"></p>
+                    </div>
+                    <div class="slot slot-a" id="slot-a" aria-hidden="true"></div>
                 </div>
-                <div class="slot slot-a" id="slot-a" aria-hidden="true"></div>
                 <div class="table-actions">
                     <button id="accept-button" class="action-btn" type="button" hidden>Accept</button>
                 </div>

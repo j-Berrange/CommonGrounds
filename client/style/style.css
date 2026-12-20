@@ -24,7 +24,7 @@
     --header-h: 56px;
     --mini-w: min(22vw, 92px);
     --mini-h: calc(var(--mini-w) * 1.4);
-    --card-w: min(74vw, 320px, calc((var(--vh) - var(--mini-h) - 330px) / 1.4));
+    --card-w: min(74vw, 320px, calc((var(--vh) - var(--mini-h) - 340px) / 1.4));
     --deck-w: min(36vw, 150px);
     --toast-life: 3200ms;
 }
@@ -60,6 +60,7 @@ button:disabled { cursor: default; }
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    overflow: clip;     /* the cards live in a fixed layer: #app must never scroll (focus or overflow) */
 }
 
 /* ------------------------------------------------------------------ header (5.1) */
@@ -166,10 +167,19 @@ button:disabled { cursor: default; }
     50% { transform: translateY(10px); }
 }
 
-.question-banner { text-align: center; z-index: 2; }
-.qb-role { margin: 0; font-size: 22px; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
+.slot-a-wrap { position: relative; flex: 0 0 auto; }
+.question-banner {
+    position: absolute;
+    left: -40px;
+    right: -40px;
+    bottom: 100%;
+    padding-bottom: 6px;
+    text-align: center;
+    z-index: 2;
+}
+.qb-role { margin: 0; font-size: 22px; line-height: 1.15; font-weight: 900; letter-spacing: -.03em; color: var(--ink); }
 .qb-role.answering { color: var(--accent); }
-.qb-sub { margin: 2px 0 0; font-size: 14px; font-weight: 700; color: var(--muted); }
+.qb-sub { margin: 1px 0 0; font-size: 14px; line-height: 1.2; font-weight: 700; color: var(--muted); }
 
 .action-btn {
     min-width: 150px;
