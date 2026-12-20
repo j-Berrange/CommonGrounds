@@ -2,14 +2,14 @@
 // y = 760), a goal on each side (left goal = player 0 defends, right goal = player 1 defends).
 // Big round heads with a small foot, one bouncy ball. First to 3 goals.
 //
-// Server: Rapier world in metres (heads = dynamic balls with locked rotation and capped speed,
-// ball = dynamic ball with high restitution, ground / walls / crossbars = fixed). Head velocity
-// is steered from the held buttons. Kick = a short foot swing that gives the ball an impulse if it
-// is near the foot. Predicted (meta.predict): the client runs this same world and is corrected by
-// getState() from the server.
+// Hand-written physics in px (no Rapier, which setState() cannot restore exactly): heads and ball
+// are circles with velocity under gravity; ground, side walls, ceiling and crossbars are fixed.
+// Heads (heavy, no spin) are steered from the held buttons; the ball (light, bouncy) is pushed by
+// heads with an impulse by mass. 4 substeps per tick. Kick = a short foot swing that gives the ball
+// a new velocity if it is near the foot. Predicted (meta.predict): the client runs this same
+// simulation and is corrected by getState() from the server.
 
 import { Minigame } from './Minigame.js';
-import { loadRapier, PPM } from './util/physics.js';
 import { text, roundRect, circle } from './util/draw.js';
 
 const W = 540, H = 960;
@@ -17,15 +17,60 @@ const GROUND = 760;
 const HEAD_R = 40, BALL_R = 22, FOOT_R = 16;
 const GOAL_W = 64, BAR_TOP = 606, BAR_BOTTOM = 618;     // goal mouth: x < GOAL_W, below the crossbar
 const GOAL_LINE_X = 40;                                  // ball centre past this x = goal
-const GRAVITY = 30;                                      // m/s^2 (y down)
-const HEAD_SPEED = 5.4, HEAD_ACCEL = 45, HEAD_BRAKE = 35, JUMP_V = 13.5, HEAD_MAX = 16;   // m/s
-const BALL_MAX = 24;
+const GRAVITY = 1500;                                    // px/s^2 (y down)
+const HEAD_SPEED = 270, HEAD_ACCEL = 2250, HEAD_BRAKE = 1750, JUMP_V = 675, HEAD_MAX = 800;   // px/s
+const BALL_MAX = 1200;
+const HEAD_M = 6, BALL_M = 0.36;                         // masses (only their ratio matters)
+const BALL_DAMP = 0.12;                                  // per second
+const E_BALL = 0.85, E_HEAD = 0.5, E_HEADS = 0.25;       // restitution: ball / head against anything, head on head
+const BOUNCE_MIN = 50;                                   // px/s: slower impacts do not bounce (rest on the ground)
+const SUBSTEPS = 4;
 const KICK_MS = 260, KICK_COOLDOWN_MS = 420;
 const WINS_NEEDED = 3;
 const COUNT_MS = 1000, GOAL_MS = 1600;
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const r1 = (v) => Math.round(v * 10) / 10;
+
+/** Keeps the circle b ({x, y, vx, vy}, radius r) on the side n . p >= c + r of a wall, bouncing with e. */
+function wall(b, r, nx, ny, c, e) {
+    const d = nx * b.x + ny * b.y - c;
+    if (d >= r) return;
+    b.x += nx * (r - d); b.y += ny * (r - d);
+    const vn = b.vx * nx + b.vy * ny;
+    if (vn < 0) { const k = (vn > -BOUNCE_MIN ? 1 : 1 + e) * vn; b.vx -= k * nx; b.vy -= k * ny; }
+}
+
+/** Circle b against the box x0..x1, y0..y1 (a crossbar). */
+function box(b, r, x0, y0, x1, y1, e) {
+    const cx = clamp(b.x, x0, x1), cy = clamp(b.y, y0, y1);
+    const dx = b.x - cx, dy = b.y - cy, d2 = dx * dx + dy * dy;
+    if (d2 >= r * r) return;
+    if (d2 < 1e-9) {                                     // centre inside the bar: out over the nearer face
+        if (b.y < (y0 + y1) / 2) wall(b, r, 0, -1, -y0, e); else wall(b, r, 0, 1, y1, e);
+        return;
+    }
+    const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+    wall(b, r, nx, ny, nx * cx + ny * cy, e);
+}
+
+/** Two moving circles a, b (radii ra, rb, masses ma, mb): separate them and exchange an impulse. */
+function pair(a, ra, ma, b, rb, mb, e) {
+    let nx = b.x - a.x, ny = b.y - a.y;
+    const min = ra + rb, d2 = nx * nx + ny * ny;
+    if (d2 >= min * min) return;
+    let d = Math.sqrt(d2);
+    if (d < 1e-6) { nx = 0; ny = -1; d = 0; } else { nx /= d; ny /= d; }
+    const wa = 1 / ma, wb = 1 / mb, ws = wa + wb, pen = min - d;
+    a.x -= nx * pen * wa / ws; a.y -= ny * pen * wa / ws;
+    b.x += nx * pen * wb / ws; b.y += ny * pen * wb / ws;
+    const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;  // < 0 when they close in
+    if (vn < 0) {
+        const j = -(vn > -BOUNCE_MIN ? 1 : 1 + e) * vn / ws;
+        a.vx -= j * wa * nx; a.vy -= j * wa * ny;
+        b.vx += j * wb * nx; b.vy += j * wb * ny;
+    }
+}
 
 /** Where the foot is for a given facing and swing amount (0..1). Shared by the sim and drawing. */
 function footPos(hx, hy, facing, swing) {
@@ -69,64 +114,33 @@ export class HeadSoccer extends Minigame {
         this.kickReady = [0, 0];        // elapsedMs when the next kick may start
         this.restMs = 0;
         this.s = null;                  // latest snapshot (kept for reference only)
-        this.pos = [{ x: 150, y: GROUND - HEAD_R }, { x: 390, y: GROUND - HEAD_R }];   // client draw state / server mirror
-        this.ball = { x: W / 2, y: 430 };
+        // heads and ball: { x, y, vx, vy } in px and px/s (the simulation, also drawn)
+        this.pos = [{ x: 150, y: GROUND - HEAD_R, vx: 0, vy: 0 }, { x: 390, y: GROUND - HEAD_R, vx: 0, vy: 0 }];
+        this.ball = { x: W / 2, y: 430, vx: 0, vy: 0 };
         if (!this.sim) return;
-
-        const RAPIER = await loadRapier();
-        this.RAPIER = RAPIER;
-        const world = new RAPIER.World({ x: 0, y: GRAVITY });
-        this.world = world;
-        const m = (px) => px / PPM;
-        const fixed = (cx, cy, hw, hh, rest) => {
-            const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(m(cx), m(cy)));
-            world.createCollider(RAPIER.ColliderDesc.cuboid(m(hw), m(hh)).setRestitution(rest).setFriction(0.3), body);
-        };
-        fixed(W / 2, GROUND + 30, 400, 30, 0.8);             // ground (top face at y = 760)
-        fixed(-30, 400, 30, 800, 0.8);                       // left wall
-        fixed(W + 30, 400, 30, 800, 0.8);                    // right wall
-        fixed(W / 2, -30, 400, 30, 0.8);                     // ceiling
-        const barH = (BAR_BOTTOM - BAR_TOP) / 2, barY = (BAR_TOP + BAR_BOTTOM) / 2;
-        fixed(GOAL_W / 2, barY, GOAL_W / 2, barH, 0.7);      // crossbars
-        fixed(W - GOAL_W / 2, barY, GOAL_W / 2, barH, 0.7);
-
-        this.heads = [0, 1].map((i) => {
-            const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-                .setTranslation(m(this.pos[i].x), m(this.pos[i].y)).lockRotations().setCcdEnabled(true));
-            world.createCollider(RAPIER.ColliderDesc.ball(m(HEAD_R)).setDensity(3).setRestitution(0.25).setFriction(0), body);
-            return body;
-        });
-        this.ballBody = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-            .setTranslation(m(this.ball.x), m(this.ball.y)).setLinearDamping(0.12).setAngularDamping(1).setCcdEnabled(true));
-        world.createCollider(RAPIER.ColliderDesc.ball(m(BALL_R)).setDensity(0.6).setRestitution(0.85).setFriction(0.2)
-            .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max), this.ballBody);
         this.resetPositions();
         this.pe = COUNT_MS;
     }
 
     resetPositions() {
-        const m = (px) => px / PPM;
-        const starts = [{ x: 150, y: GROUND - HEAD_R }, { x: 390, y: GROUND - HEAD_R }];
+        const starts = [150, 390];
         for (const i of [0, 1]) {
-            this.heads[i].setTranslation({ x: m(starts[i].x), y: m(starts[i].y) }, true);
-            this.heads[i].setLinvel({ x: 0, y: 0 }, true);
+            this.pos[i] = { x: starts[i], y: GROUND - HEAD_R, vx: 0, vy: 0 };
             this.facing[i] = i === 0 ? 1 : -1;
             this.kickT[i] = 0;
         }
-        this.ballBody.setTranslation({ x: m(W / 2), y: m(430) }, true);
-        this.ballBody.setLinvel({ x: 0, y: 0 }, true);
-        this.ballBody.setAngvel(0, true);
+        this.ball = { x: W / 2, y: 430, vx: 0, vy: 0 };
         this.restMs = 0;
-        this.syncPositions();
     }
 
-    syncPositions() {
-        for (const i of [0, 1]) {
-            const t = this.heads[i].translation();
-            this.pos[i] = { x: t.x * PPM, y: t.y * PPM };
-        }
-        const b = this.ballBody.translation();
-        this.ball = { x: b.x * PPM, y: b.y * PPM };
+    /** Ground, side walls, ceiling and crossbars for one circle. */
+    static walls(b, r, e) {
+        wall(b, r, 0, -1, -GROUND, e);
+        wall(b, r, 1, 0, 0, e);
+        wall(b, r, -1, 0, -W, e);
+        wall(b, r, 0, 1, 0, e);
+        box(b, r, 0, BAR_TOP, GOAL_W, BAR_BOTTOM, e);
+        box(b, r, W - GOAL_W, BAR_TOP, W, BAR_BOTTOM, e);
     }
 
     onInput(playerIndex, input) {
@@ -153,7 +167,7 @@ export class HeadSoccer extends Minigame {
     }
 
     step(dt) {
-        if (!this.sim || !this.world) return;
+        if (!this.sim) return;
         const t = this.elapsedMs;
         if (this.phase === 'count') {
             if (t >= this.pe) this.phase = 'play';
@@ -173,48 +187,60 @@ export class HeadSoccer extends Minigame {
 
         // steer heads from the held buttons
         for (const i of [0, 1]) {
-            const h = this.held[i], body = this.heads[i];
-            const v = body.linvel(), p = body.translation();
+            const h = this.held[i], b = this.pos[i];
             const dir = (h.right ? 1 : 0) - (h.left ? 1 : 0);
             if (dir !== 0) this.facing[i] = dir;
             const target = dir * HEAD_SPEED;
             const acc = (dir !== 0 ? HEAD_ACCEL : HEAD_BRAKE) * s;
-            let vx = v.x + clamp(target - v.x, -acc, acc), vy = v.y;
-            const onGround = p.y * PPM + HEAD_R >= GROUND - 4 && v.y > -1;
-            if (h.jump && onGround) vy = -JUMP_V;
-            const sp = Math.hypot(vx, vy);
-            if (sp > HEAD_MAX) { vx *= HEAD_MAX / sp; vy *= HEAD_MAX / sp; }
-            body.setLinvel({ x: vx, y: vy }, true);
+            b.vx += clamp(target - b.vx, -acc, acc);
+            const onGround = b.y + HEAD_R >= GROUND - 4 && b.vy > -50;
+            if (h.jump && onGround) b.vy = -JUMP_V;
+            const sp = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+            if (sp > HEAD_MAX) { b.vx *= HEAD_MAX / sp; b.vy *= HEAD_MAX / sp; }
         }
 
         // foot swings
+        const ball = this.ball;
         for (const i of [0, 1]) {
             if (this.kickT[i] <= 0) continue;
             const prog = 1 - this.kickT[i] / KICK_MS;
             if (!this.kickHit[i] && prog >= 0.12 && prog <= 0.8) {
-                const hp = this.heads[i].translation();
-                const foot = footPos(hp.x * PPM, hp.y * PPM, this.facing[i], this.swing(i));
-                const bp = this.ballBody.translation();
-                if (Math.hypot(bp.x * PPM - foot.x, bp.y * PPM - foot.y) <= FOOT_R + BALL_R + 14) {
-                    const bv = this.ballBody.linvel(), hv = this.heads[i].linvel();
-                    this.ballBody.setLinvel({ x: bv.x * 0.2 + this.facing[i] * 11 + hv.x * 0.3, y: Math.min(bv.y * 0.2, 0) - 6.5 }, true);
+                const hp = this.pos[i];
+                const foot = footPos(hp.x, hp.y, this.facing[i], this.swing(i));
+                const fx = ball.x - foot.x, fy = ball.y - foot.y, reach = FOOT_R + BALL_R + 14;
+                if (fx * fx + fy * fy <= reach * reach) {
+                    ball.vx = ball.vx * 0.2 + this.facing[i] * 550 + hp.vx * 0.3;
+                    ball.vy = Math.min(ball.vy * 0.2, 0) - 325;
                     this.kickHit[i] = true;
                 }
             }
             this.kickT[i] = Math.max(0, this.kickT[i] - dt);
         }
 
-        this.world.step();
+        // move: gravity, damping, then contacts, in substeps so nothing tunnels
+        const bodies = [this.pos[0], this.pos[1], ball];
+        const damp = 1 / (1 + s * BALL_DAMP);
+        ball.vx *= damp; ball.vy *= damp;
+        const hs = s / SUBSTEPS;
+        for (let k = 0; k < SUBSTEPS; k++) {
+            for (const b of bodies) { b.vy += GRAVITY * hs; b.x += b.vx * hs; b.y += b.vy * hs; }
+            pair(this.pos[0], HEAD_R, HEAD_M, this.pos[1], HEAD_R, HEAD_M, E_HEADS);
+            pair(this.pos[0], HEAD_R, HEAD_M, ball, BALL_R, BALL_M, E_BALL);
+            pair(this.pos[1], HEAD_R, HEAD_M, ball, BALL_R, BALL_M, E_BALL);
+            HeadSoccer.walls(this.pos[0], HEAD_R, E_HEAD);
+            HeadSoccer.walls(this.pos[1], HEAD_R, E_HEAD);
+            HeadSoccer.walls(ball, BALL_R, E_BALL);
+        }
 
         // cap the ball speed
-        const bv = this.ballBody.linvel(), bs = Math.hypot(bv.x, bv.y);
-        if (bs > BALL_MAX) this.ballBody.setLinvel({ x: bv.x * BALL_MAX / bs, y: bv.y * BALL_MAX / bs }, true);
-        this.syncPositions();
+        const bs = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
+        if (bs > BALL_MAX) { ball.vx *= BALL_MAX / bs; ball.vy *= BALL_MAX / bs; }
 
         // ball resting somewhere awkward (on a crossbar, in a corner): give it a nudge to the middle
-        if (bs < 0.4) this.restMs += dt; else this.restMs = 0;
+        if (bs < 20) this.restMs += dt; else this.restMs = 0;
         if (this.restMs > 2500) {
-            this.ballBody.setLinvel({ x: this.ball.x < W / 2 ? 3.5 : -3.5, y: -9 }, true);
+            ball.vx = ball.x < W / 2 ? 175 : -175;
+            ball.vy = -450;
             this.restMs = 0;
         }
 
@@ -248,14 +274,11 @@ export class HeadSoccer extends Minigame {
     // ---- prediction ----
     getState() {
         const r3 = (v) => Math.round(v * 1000) / 1000;
-        const body = (b) => {
-            const t = b.translation(), v = b.linvel();
-            return [r3(t.x), r3(t.y), r3(v.x), r3(v.y), r3(b.angvel())];
-        };
+        const body = (b) => [r3(b.x), r3(b.y), r3(b.vx), r3(b.vy)];
         return {
             ph: this.phase, pe: Math.round(this.pe), sc: this.scores.slice(),
-            hd: [body(this.heads[0]), body(this.heads[1])],
-            bl: body(this.ballBody),
+            hd: [body(this.pos[0]), body(this.pos[1])],
+            bl: body(this.ball),
             hl: this.held.map(h => [h.left ? 1 : 0, h.right ? 1 : 0, h.jump ? 1 : 0, h.kick ? 1 : 0]),
             f: this.facing.slice(),
             kt: this.kickT.map(v => Math.round(v * 100) / 100),
@@ -269,15 +292,10 @@ export class HeadSoccer extends Minigame {
     }
 
     setState(s) {
-        if (!s || !this.world) return;
-        const put = (b, a) => {
-            b.setTranslation({ x: a[0], y: a[1] }, true);
-            b.setLinvel({ x: a[2], y: a[3] }, true);
-            b.setAngvel(a[4], true);
-        };
-        put(this.heads[0], s.hd[0]);
-        put(this.heads[1], s.hd[1]);
-        put(this.ballBody, s.bl);
+        if (!s || !this.sim) return;
+        const put = (a) => ({ x: a[0], y: a[1], vx: a[2], vy: a[3] });
+        this.pos = [put(s.hd[0]), put(s.hd[1])];
+        this.ball = put(s.bl);
         this.phase = s.ph;
         this.pe = s.pe;
         this.scores = s.sc.slice();
@@ -293,7 +311,6 @@ export class HeadSoccer extends Minigame {
         this.matchOver = !!s.mo;
         this.lastScorer = s.w;
         this.overtime = !!s.ot;
-        this.syncPositions();
     }
 
     visualState() {
@@ -301,6 +318,15 @@ export class HeadSoccer extends Minigame {
             h0: [this.pos[0].x, this.pos[0].y], h1: [this.pos[1].x, this.pos[1].y],
             ball: [this.ball.x, this.ball.y]
         };
+    }
+    ownKeys(me) { return ['h' + me]; }
+    /** Heads and ball jump back to the start when the goal pause ends, not when the score changes. */
+    resetMark() { return (this.scores[0] + this.scores[1]) * 2 + (this.phase === 'goal' ? 1 : 0); }
+    /** Opponent head in the server's past unless it is close to yours (they bump); ball by whose it is. */
+    timeWeights(vs, me) {
+        const o = 1 - me, a = vs['h' + me], b = vs['h' + o], B = vs.ball;
+        const dMe = Math.hypot(B[0] - a[0], B[1] - a[1]), dOpp = Math.hypot(B[0] - b[0], B[1] - b[1]);
+        return { ['h' + o]: Minigame.nearW(Math.hypot(a[0] - b[0], a[1] - b[1]), 2 * HEAD_R + 30, 2 * HEAD_R + 170), ball: Minigame.sideW(dMe, dOpp, 300) };
     }
 
     applySnapshot(s) {
@@ -325,10 +351,7 @@ export class HeadSoccer extends Minigame {
         return this.overtime ? 'Next goal wins' : 'First to 3';
     }
 
-    destroy() {
-        try { if (this.world) this.world.free(); } catch (e) { /* already freed */ }
-        this.world = null;
-    }
+    destroy() { }
 
     // ---- debug bot ----
     botInput(i, rng) {
@@ -389,7 +412,7 @@ export class HeadSoccer extends Minigame {
         ctx.strokeStyle = colors.ink; ctx.lineWidth = 5;
         ctx.beginPath(); ctx.moveTo(0, GROUND); ctx.lineTo(W, GROUND); ctx.stroke();
 
-        if (!this.world) return;
+        if (!this.sim) return;
         const ph = this.phase;
         const heads = [0, 1].map((i) => {
             const [x, y] = this.vis('h' + i, this.pos[i].x, this.pos[i].y);

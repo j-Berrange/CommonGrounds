@@ -1,12 +1,14 @@
 // Air hockey (realtime). Portrait rink 540 x 960, goals in the middle of the top and bottom walls.
 // Player 0 (blue) defends the bottom goal, player 1 (red) the top goal (twoEnded canonical view).
-// Rapier: puck = dynamic ball, mallets = kinematic position-based bodies moved with a capped
-// speed toward the pointer (so a teleporting pointer cannot smash the puck through a wall).
+// Hand-written physics (no Rapier): the puck is a circle with velocity, the mallets are moved with a
+// capped speed toward the pointer (so a teleporting pointer cannot smash the puck through a wall)
+// and push the puck like bodies of infinite mass. Each tick runs 4 substeps, so nothing tunnels.
+// Rapier was replaced because setState() cannot restore its contact data: a client restored to a
+// server state drifted up to ~370 px from the server with the very same inputs.
 // First to 5 goals. 2 min cap: higher score; tie -> sudden death (next goal wins); final tie: rng.
-// Predicted (meta.predict): each client runs this same Rapier world and is corrected by getState().
+// Predicted (meta.predict): each client runs this same simulation and is corrected by getState().
 
 import { Minigame } from './Minigame.js';
-import { loadRapier, addBoxWalls, toM, toPx } from './util/physics.js';
 import { text, roundRect, circle } from './util/draw.js';
 import { clamp } from './util/vec.js';
 
@@ -15,10 +17,24 @@ const GOAL_FROM = 170, GOAL_TO = 370;
 const PUCK_R = 22, MALLET_R = 38;
 const MALLET_SPEED = 1500;        // px/s the mallet may move toward the pointer
 const PUCK_MAX = 1800;            // px/s
+const BOUNCE = 0.91;              // restitution of walls and mallets
+const DAMPING = 0.22;             // per second, as Rapier's linear damping: v /= 1 + dt * DAMPING
+const BEVEL = 70;                 // corner bevels (legs of the corner triangles)
+const SUBSTEPS = 4;
+const POSTS = [[GOAL_FROM, 0], [GOAL_TO, 0], [GOAL_FROM, H], [GOAL_TO, H]];
+// corner bevel lines: n . p >= c, with n the unit normal into the rink
+const S2 = Math.SQRT1_2;
+const BEVELS = [
+    { nx: S2, ny: S2, c: BEVEL * S2 },                       // top left:     x + y >= B
+    { nx: -S2, ny: S2, c: (BEVEL - W) * S2 },                // top right:   -x + y >= B - W
+    { nx: S2, ny: -S2, c: (BEVEL - H) * S2 },                // bottom left:  x - y >= B - H
+    { nx: -S2, ny: -S2, c: (BEVEL - W - H) * S2 }            // bottom right: -x - y >= B - W - H
+];
 const GOALS_TO_WIN = 5;
 const GOAL_PAUSE_MS = 1100;
 const OVERTIME_MS = 60000;
 const r1 = (v) => Math.round(v * 10) / 10;
+const q3 = (v) => Math.round(v * 1000) / 1000;
 
 export class AirHockey extends Minigame {
     static meta = {
@@ -41,41 +57,10 @@ export class AirHockey extends Minigame {
         this.pauseUntil = 0;            // elapsed ms until which the puck is held after a goal
         this.lastScorer = -1;
         this.puckPos = [W / 2, MID];
+        this.puck = { x: W / 2, y: MID, vx: 0, vy: 0 };   // simulation (server and predicting client)
         this.mallets = [{ x: W / 2, y: H - 110 }, { x: W / 2, y: 110 }];
         this.targets = [{ x: W / 2, y: H - 110 }, { x: W / 2, y: 110 }];
         if (!this.sim) return;
-
-        const RAPIER = await loadRapier();
-        this.RAPIER = RAPIER;
-        this.world = new RAPIER.World({ x: 0, y: 0 });
-        addBoxWalls(RAPIER, this.world, {
-            x: 0, y: 0, w: W, h: H, thickness: 60, restitution: 0.9,
-            gaps: [{ side: 'top', from: GOAL_FROM, to: GOAL_TO }, { side: 'bottom', from: GOAL_FROM, to: GOAL_TO }]
-        });
-        // corner bevels so the puck never wedges into a corner
-        const B = 70;
-        const tri = (cx, cy, pts) => {
-            const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(toM(cx), toM(cy)));
-            this.world.createCollider(RAPIER.ColliderDesc.triangle(
-                { x: toM(pts[0]), y: toM(pts[1]) }, { x: toM(pts[2]), y: toM(pts[3]) }, { x: toM(pts[4]), y: toM(pts[5]) }
-            ).setRestitution(0.9).setFriction(0), body);
-        };
-        tri(0, 0, [0, 0, B, 0, 0, B]);
-        tri(W, 0, [0, 0, -B, 0, 0, B]);
-        tri(0, H, [0, 0, B, 0, 0, -B]);
-        tri(W, H, [0, 0, -B, 0, 0, -B]);
-
-        this.puckBody = this.world.createRigidBody(
-            RAPIER.RigidBodyDesc.dynamic().setTranslation(toM(W / 2), toM(MID)).setLinearDamping(0.22).setCcdEnabled(true));
-        this.world.createCollider(
-            RAPIER.ColliderDesc.ball(toM(PUCK_R)).setRestitution(0.92).setFriction(0).setDensity(1), this.puckBody);
-
-        this.malletBodies = this.mallets.map((m) => {
-            const b = this.world.createRigidBody(
-                RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(toM(m.x), toM(m.y)));
-            this.world.createCollider(RAPIER.ColliderDesc.ball(toM(MALLET_R)).setRestitution(0.9).setFriction(0), b);
-            return b;
-        });
         this.placePuck(this.rng() < 0.5 ? 0 : 1, true);
     }
 
@@ -97,7 +82,7 @@ export class AirHockey extends Minigame {
         const x = Number(input.x), y = Number(input.y);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         const c = AirHockey.clampToHalf(playerIndex, clamp(x, 0, W), clamp(y, 0, H));
-        if (this.sim) this.targets[playerIndex] = c;
+        if (this.sim) this.targets[playerIndex] = { x: q3(c.x), y: q3(c.y) };
     }
 
     // ---------------------------------------------------------------- server simulation
@@ -108,51 +93,97 @@ export class AirHockey extends Minigame {
         const m = this.mallets[side];
         let best = cands[0], bd = -1;
         for (const c of cands) {
-            const d = Math.hypot(c.x - m.x, c.y - m.y);
+            const d = (c.x - m.x) * (c.x - m.x) + (c.y - m.y) * (c.y - m.y);
             if (d > bd) { bd = d; best = c; }
         }
-        this.puckBody.setTranslation({ x: toM(best.x), y: toM(best.y) }, true);
-        this.puckBody.setLinvel({ x: 0, y: 0 }, true);
-        this.puckBody.setAngvel(0, true);
+        this.puck = { x: best.x, y: best.y, vx: 0, vy: 0 };
         this.puckPos = [best.x, best.y];
     }
 
     step(dtMs) {
-        if (!this.world) return;
+        if (!this.sim) return;
         const dt = dtMs / 1000;
+        const from = this.mallets.map(m => ({ x: m.x, y: m.y }));
         for (let p = 0; p < 2; p++) {
             const m = this.mallets[p], t = this.targets[p];
-            const dx = t.x - m.x, dy = t.y - m.y, d = Math.hypot(dx, dy), maxStep = MALLET_SPEED * dt;
-            if (d <= maxStep) { m.x = t.x; m.y = t.y; } else { m.x += dx / d * maxStep; m.y += dy / d * maxStep; }
-            this.malletBodies[p].setNextKinematicTranslation({ x: toM(m.x), y: toM(m.y) });
+            const dx = t.x - m.x, dy = t.y - m.y, d = Math.sqrt(dx * dx + dy * dy), maxStep = MALLET_SPEED * dt;
+            if (d <= maxStep) { m.x = t.x; m.y = t.y; } else { m.x = q3(m.x + dx / d * maxStep); m.y = q3(m.y + dy / d * maxStep); }
         }
-        const held = this.elapsedMs < this.pauseUntil;
-        if (held) {
-            this.puckBody.setLinvel({ x: 0, y: 0 }, true);
-            this.puckBody.setTranslation({ x: toM(this.puckPos[0]), y: toM(this.puckPos[1]) }, true);
+        const pk = this.puck;
+        if (this.elapsedMs < this.pauseUntil) {
+            // held after a goal: the mallets pass over it
+            pk.vx = 0; pk.vy = 0;
+            this.puckPos = [pk.x, pk.y];
+            return;
         }
-        this.world.step();
+        // damping first, like Rapier's integrator
+        const damp = 1 / (1 + dt * DAMPING);
+        pk.vx *= damp; pk.vy *= damp;
+        const h = dt / SUBSTEPS;
+        for (let s = 1; s <= SUBSTEPS; s++) {
+            pk.x += pk.vx * h; pk.y += pk.vy * h;
+            for (let p = 0; p < 2; p++) {
+                const a = from[p], b = this.mallets[p], f = s / SUBSTEPS;
+                this.hitMallet(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, (b.x - a.x) / dt, (b.y - a.y) / dt, p);
+            }
+            this.hitWalls();
+        }
+        // speed cap
+        const sp = Math.sqrt(pk.vx * pk.vx + pk.vy * pk.vy);
+        if (sp > PUCK_MAX) { pk.vx = pk.vx / sp * PUCK_MAX; pk.vy = pk.vy / sp * PUCK_MAX; }
+        else if (!Number.isFinite(sp)) { pk.vx = 0; pk.vy = 0; }
+        // goal?
+        if (pk.y < -PUCK_R * 0.4 && pk.x > GOAL_FROM && pk.x < GOAL_TO) return this.goal(0);
+        if (pk.y > H + PUCK_R * 0.4 && pk.x > GOAL_FROM && pk.x < GOAL_TO) return this.goal(1);
+        // safety: never let the puck leave the rink anywhere else
+        if (!Number.isFinite(pk.x) || !Number.isFinite(pk.y) || pk.y < -PUCK_R * 3 || pk.y > H + PUCK_R * 3) {
+            pk.x = W / 2; pk.y = MID; pk.vx = 0; pk.vy = 0;
+        }
+        // the state is sent rounded to 0.001: keep the simulation on that grid, so a client restored
+        // from it continues exactly like the server (air hockey bounces magnify any tiny difference)
+        pk.x = q3(pk.x); pk.y = q3(pk.y); pk.vx = q3(pk.vx); pk.vy = q3(pk.vy);
+        this.puckPos = [pk.x, pk.y];
+    }
 
-        const tr = this.puckBody.translation();
-        let x = toPx(tr.x), y = toPx(tr.y);
-        if (!held) {
-            // goal?
-            if (y < -PUCK_R * 0.4 && x > GOAL_FROM && x < GOAL_TO) return this.goal(0);
-            if (y > H + PUCK_R * 0.4 && x > GOAL_FROM && x < GOAL_TO) return this.goal(1);
-            // safety: never let the puck leave the rink anywhere else
-            const inGapX = x > GOAL_FROM + 6 && x < GOAL_TO - 6;
-            let fix = false;
-            if (x < PUCK_R || x > W - PUCK_R) { x = clamp(x, PUCK_R, W - PUCK_R); fix = true; }
-            if (!inGapX && (y < PUCK_R || y > H - PUCK_R)) { y = clamp(y, PUCK_R, H - PUCK_R); fix = true; }
-            if (y < -PUCK_R * 3 || y > H + PUCK_R * 3) { x = W / 2; y = MID; fix = true; }
-            if (fix) this.puckBody.setTranslation({ x: toM(x), y: toM(y) }, true);
-            // speed cap
-            const v = this.puckBody.linvel();
-            const sp = Math.hypot(v.x, v.y), max = PUCK_MAX / 50;
-            if (sp > max) this.puckBody.setLinvel({ x: v.x / sp * max, y: v.y / sp * max }, true);
-            else if (!Number.isFinite(sp)) this.puckBody.setLinvel({ x: 0, y: 0 }, true);
+    /** Mallet p at (mx, my) moving with (mvx, mvy) px/s: push the puck out and bounce it off. */
+    hitMallet(mx, my, mvx, mvy, p) {
+        const pk = this.puck, min = PUCK_R + MALLET_R;
+        let nx = pk.x - mx, ny = pk.y - my;
+        const d = Math.sqrt(nx * nx + ny * ny);
+        if (d >= min) return;
+        if (d < 1e-6) { nx = 0; ny = p === 0 ? -1 : 1; } else { nx /= d; ny /= d; }
+        pk.x = mx + nx * min; pk.y = my + ny * min;
+        const vn = (pk.vx - mvx) * nx + (pk.vy - mvy) * ny;      // < 0 when they close in
+        if (vn < 0) { pk.vx -= (1 + BOUNCE) * vn * nx; pk.vy -= (1 + BOUNCE) * vn * ny; }
+    }
+
+    /** Side walls, end walls beside the goal mouths, goal posts and corner bevels. */
+    hitWalls() {
+        const pk = this.puck, R = PUCK_R;
+        const plane = (nx, ny, c) => {            // keep n . p >= c + R
+            const dist = nx * pk.x + ny * pk.y - c;
+            if (dist >= R) return;
+            pk.x += nx * (R - dist); pk.y += ny * (R - dist);
+            const vn = pk.vx * nx + pk.vy * ny;
+            if (vn < 0) { pk.vx -= (1 + BOUNCE) * vn * nx; pk.vy -= (1 + BOUNCE) * vn * ny; }
+        };
+        plane(1, 0, 0);
+        plane(-1, 0, -W);
+        const inMouth = pk.x > GOAL_FROM && pk.x < GOAL_TO;
+        if (!inMouth) { plane(0, 1, 0); plane(0, -1, -H); }
+        else if (pk.y < 0 || pk.y > H) {
+            // inside a goal: its side walls
+            plane(1, 0, GOAL_FROM);
+            plane(-1, 0, -GOAL_TO);
         }
-        this.puckPos = [x, y];
+        for (const [px, py] of POSTS) {
+            let nx = pk.x - px, ny = pk.y - py;
+            const d = Math.sqrt(nx * nx + ny * ny);
+            if (d >= R || d < 1e-6) continue;
+            nx /= d; ny /= d;
+            plane(nx, ny, nx * px + ny * py);
+        }
+        for (const b of BEVELS) plane(b.nx, b.ny, b.c);
     }
 
     goal(scorer) {
@@ -191,32 +222,26 @@ export class AirHockey extends Minigame {
 
     // ---------------------------------------------------------------- prediction
     getState() {
-        const p = this.puckBody.translation(), v = this.puckBody.linvel();
+        const p = this.puck;
         const r3 = (x) => Math.round(x * 1000) / 1000;
         return {
-            pb: [r3(p.x), r3(p.y), r3(v.x), r3(v.y)],
-            pp: [r1(this.puckPos[0]), r1(this.puckPos[1])],
-            m: this.mallets.map(m => [r1(m.x), r1(m.y)]),
-            tg: this.targets.map(t => [r1(t.x), r1(t.y)]),
+            pk: [r3(p.x), r3(p.y), r3(p.vx), r3(p.vy)],
+            m: this.mallets.map(m => [r3(m.x), r3(m.y)]),
+            tg: this.targets.map(t => [r3(t.x), r3(t.y)]),
             sc: this.scores.slice(),
-            gp: Math.round(this.pauseUntil),
+            gp: r3(this.pauseUntil),        // not whole ms: ticks are 16.67 ms apart, so rounding moves the release tick
             gs: this.lastScorer,
             ot: this.overtime ? 1 : 0
         };
     }
 
     setState(s) {
-        if (!s || !this.world) return;
-        this.puckBody.setTranslation({ x: s.pb[0], y: s.pb[1] }, true);
-        this.puckBody.setLinvel({ x: s.pb[2], y: s.pb[3] }, true);
-        this.puckBody.setAngvel(0, true);
-        this.puckPos = s.pp.slice();
+        if (!s || !this.sim) return;
+        this.puck = { x: s.pk[0], y: s.pk[1], vx: s.pk[2], vy: s.pk[3] };
+        this.puckPos = [s.pk[0], s.pk[1]];
         for (let p = 0; p < 2; p++) {
             this.mallets[p] = { x: s.m[p][0], y: s.m[p][1] };
             this.targets[p] = { x: s.tg[p][0], y: s.tg[p][1] };
-            const t = { x: toM(s.m[p][0]), y: toM(s.m[p][1]) };
-            this.malletBodies[p].setTranslation(t, true);
-            this.malletBodies[p].setNextKinematicTranslation(t);
         }
         this.scores = s.sc.slice();
         this.pauseUntil = s.gp;
@@ -226,6 +251,13 @@ export class AirHockey extends Minigame {
 
     visualState() {
         return { puck: this.puckPos.slice(), m0: [this.mallets[0].x, this.mallets[0].y], m1: [this.mallets[1].x, this.mallets[1].y] };
+    }
+    ownKeys(me) { return ['m' + me]; }
+    /** The opponent's mallet in the server's past; the puck in the past near it and predicted near you. */
+    timeWeights(vs, me) {
+        const o = 1 - me, P = vs.puck, a = vs['m' + me], b = vs['m' + o];
+        const dMe = Math.hypot(P[0] - a[0], P[1] - a[1]), dOpp = Math.hypot(P[0] - b[0], P[1] - b[1]);
+        return { ['m' + o]: 0, puck: Minigame.sideW(dMe, dOpp, 500) };
     }
 
     // ---------------------------------------------------------------- client
@@ -244,12 +276,11 @@ export class AirHockey extends Minigame {
     getHud() { return this.overtime ? 'Sudden death' : null; }
 
     botInput(p, rng) {
-        if (!this.world) return null;
+        if (!this.sim) return null;
         if (!this._skill) this._skill = [rng.range(0.55, 1), rng.range(0.55, 1)];
         const skill = this._skill[p];
         const [px, py] = this.puckPos;
-        const body = this.puckBody.linvel();
-        const vx = body.x * 50, vy = body.y * 50;
+        const vx = this.puck.vx, vy = this.puck.vy;
         const m = this.mallets[p];
         const dir = p === 0 ? -1 : 1;                     // toward the enemy goal
         const goalY = p === 0 ? 0 : H;
@@ -323,8 +354,5 @@ export class AirHockey extends Minigame {
         }
     }
 
-    destroy() {
-        try { this.world && this.world.free(); } catch (e) { /* ignore */ }
-        this.world = null;
-    }
+    destroy() { }
 }

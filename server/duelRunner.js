@@ -203,10 +203,13 @@ export class DuelRunner {
         while (this.acc >= dt && steps < MAX_STEPS_PER_TICK) {
             this.acc -= dt;
             steps++;
-            if (this.predict) { this.flushQueue(); if (this.ended) return; }
-            this.game.elapsedMs += dt;
+            if (this.predict) {
+                this.flushQueue(); if (this.ended) return;
+                // exactly on the tick grid (n * dt), like the predicting clients, so timer checks agree
+                this.game.elapsedMs = Math.round(this.game.elapsedMs / dt + 1) * dt;
+            } else this.game.elapsedMs += dt;
             if (this.meta.kind !== 'solo') {
-                if (!this.safe(() => { this.game.step(dt); return true; }, false)) return this.fallbackEnd();
+                if (!this.safe(() => { this.game.step(dt); if (this.predict) this.game.snapToState(); return true; }, false)) return this.fallbackEnd();
             }
             if (this.checkEnd()) return;
         }
