@@ -105,7 +105,8 @@ const steal = new StealPopup({
 });
 const duel = new DuelScreen({ root: doc.duel, conn });
 // debug duels (/?duel=<id>) expose the duel screen for testing from the console
-if (new URLSearchParams(location.search).has('duel')) window.__duel = duel;
+// test hooks: ?duel= (debug duel) and ?lag= (lag test, e.g. two tabs in a room)
+if (['duel', 'lag'].some(k => new URLSearchParams(location.search).has(k))) window.__duel = duel;
 
 // ---------------------------------------------------------------------------------------
 // helpers

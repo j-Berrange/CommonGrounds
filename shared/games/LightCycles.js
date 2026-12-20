@@ -234,6 +234,9 @@ export class LightCycles extends Minigame {
     visualState() {
         return { h0: this.headPx(0), h1: this.headPx(1) };
     }
+    // both heads stay predicted: the trails are drawn from the predicted state, so a head drawn in the
+    // past would sit behind its own trail; corrections of the opponent's head fade out (~150 ms)
+    ownKeys(me) { return ['h' + me]; }
 
     isFinished() {
         if (this.phase !== 'done') return null;

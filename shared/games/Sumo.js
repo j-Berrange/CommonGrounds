@@ -252,6 +252,12 @@ export class Sumo extends Minigame {
     visualState() {
         return { p0: [this.pos[0].x, this.pos[0].y], p1: [this.pos[1].x, this.pos[1].y] };
     }
+    ownKeys(me) { return ['p' + me]; }
+    /** The opponent in the server's past while apart, predicted when close (so pushes line up). */
+    timeWeights(vs, me) {
+        const o = 1 - me, a = vs['p' + me], b = vs['p' + o];
+        return { ['p' + o]: Minigame.nearW(Math.hypot(a[0] - b[0], a[1] - b[1]), 2 * PUCK_R + 20, 2 * PUCK_R + 160) };
+    }
 
     // ---------------------------------------------------------------- client
     applySnapshot(s) {

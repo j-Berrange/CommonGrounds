@@ -384,6 +384,18 @@ export class TankRicochet extends Minigame {
         for (const b of this.bullets) v['b' + b.id] = [b.x, b.y];
         return v;
     }
+    ownKeys(me) { return ['t' + me]; }
+    /** The opponent's tank in the server's past unless it is near yours; each bullet by whose tank it is nearer. */
+    timeWeights(vs, me) {
+        const o = 1 - me, a = vs['t' + me], b = vs['t' + o];
+        const w = { ['t' + o]: Minigame.nearW(Math.hypot(a[0] - b[0], a[1] - b[1]), 2 * TANK_R + 30, 2 * TANK_R + 150) };
+        for (const k of Object.keys(vs)) {
+            if (k[0] !== 'b') continue;
+            const p = vs[k];
+            w[k] = Minigame.sideW(Math.hypot(p[0] - a[0], p[1] - a[1]), Math.hypot(p[0] - b[0], p[1] - b[1]), 260);
+        }
+        return w;
+    }
 
     // ---- sync ----
     getSnapshot() {
@@ -501,6 +513,7 @@ export class TankRicochet extends Minigame {
             circle(ctx, p[0], p[1], 4.5, colors.card);
         }
         for (const b of this.bullets) {
+            if (!this.shown('b' + b.id)) continue;           // drawn in the past, before it was fired
             const [bx, by] = this.vis('b' + b.id, b.x, b.y);
             circle(ctx, bx, by, BULLET_R + 0.5, pc(b.o), colors.ink, 2);
         }

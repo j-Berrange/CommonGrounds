@@ -140,7 +140,7 @@ async function runOne(G, run) {
             for (const c of clients) {
                 if (!c) continue;
                 c.elapsedMs += dt;
-                try { c.step(dt); } catch (e) { errors.push(`client step: ${e.stack}`); }
+                try { c.step(dt); c.snapToState(); } catch (e) { errors.push(`client step: ${e.stack}`); }
             }
         }
         runner.tick();

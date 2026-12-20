@@ -36,10 +36,16 @@
 //     (step(dt) at 60 Hz) from the state's time to now; and keeps stepping every frame.
 //   getState() must hold EVERYTHING step() reads (bodies with velocities, timers, phase, targets
 //   of both players), as plain JSON; setState(s) must restore it exactly (Rapier: set translation,
-//   linvel, angvel of every body). Smoothing: visualState() returns { key: [x, y] or [x, y, angle] }
-//   for every moving thing drawn; after a correction the framework keeps the difference and lets
-//   it fade out in ~100 ms. render() draws through this.vis(key, x, y[, angle]) to get the smoothed
-//   position. onInput() on the client is called with the player's own index: apply it to the sim
+//   linvel, angvel of every body). Restoring must be EXACT: a client restored from a state and fed
+//   the same inputs must step exactly like the server (keep the simulation on the rounding grid of
+//   getState, use Math.sqrt not Math.hypot, no Rapier where contacts matter: it cannot be restored).
+//   Drawing: visualState() returns { key: [x, y] or [x, y, angle] } for every moving thing drawn.
+//   The framework keeps a timeline of server states and predicted ticks and draws each key at its
+//   own time (timeWeights(): the opponent in the server's recent past, own objects predicted, a
+//   shared ball in between depending on whose it is). Corrections fade out (own ~70 ms, others
+//   ~150 ms) and snap only when resetMark() changes (goal, new round). render() draws through
+//   this.vis(key, x, y[, angle]) and may skip keys where this.shown(key) is false.
+//   onInput() on the client is called with the player's own index: apply it to the sim
 //   exactly as the server does. render() may still read view.now; this.elapsedMs is the sim time.
 //
 // WHAT THE CLIENT FRAMEWORK CALLS, PER KIND
@@ -199,13 +205,46 @@ export class Minigame {
     getState() { return this.getSnapshot(); }
     /** Client: restore the simulation exactly to a getState() result. Default: applySnapshot. */
     setState(state) { this.applySnapshot(state); }
+    /**
+     * Predicted games, server and client, after every step: puts the simulation on the rounding grid
+     * of getState(), so the state the server sends is exactly what it keeps simulating, and a client
+     * restored from it steps exactly like the server. Override only with something equivalent.
+     */
+    snapToState() { this.setState(this.getState()); }
     /** Client: { key: [x, y] or [x, y, angle] } of everything drawn that moves, or null. */
     visualState() { return null; }
-    /** Client: a drawn position with the fading correction added. */
+    /**
+     * Client: at which time each object is drawn, { key: 0..1 }, from the current visualState vs.
+     * 1 = the predicted present (own moves show at once, but the opponent's moves are guessed);
+     * 0 = the server's recent past (exact, nothing guessed, but a round trip late).
+     * The opponent is best drawn at 0, a shared ball near the opponent at 0 and near you at 1, so
+     * the opponent's hits look right and yours feel instant. The framework moves each weight
+     * gradually. Missing keys and the default (null) mean 1.
+     */
+    timeWeights(vs, me) { return null; }
+    /** Client: keys of the player's own objects (always drawn predicted, corrections fade fast). */
+    ownKeys(me) { return []; }
+    /** Changes whenever objects are placed anew (goal, new round): corrections across it snap. */
+    resetMark() { return (Number(this.scores[0]) || 0) + (Number(this.scores[1]) || 0) + (Number(this.round) || 0) * 1000; }
+    /** Client: where to draw the object key (the game passes its simulated x, y[, angle]). */
     vis(key, x, y, a) {
+        const d = this._disp && this._disp[key];
+        if (d) { x = d[0]; y = d[1]; if (a !== undefined && d.length > 2) a = d[2]; }
         const o = this._vis[key];
         if (!o) return a === undefined ? [x, y] : [x, y, a];
         return a === undefined ? [x + o[0], y + o[1]] : [x + o[0], y + o[1], a + (o[2] || 0)];
+    }
+    /** Client: false while an object drawn in the past did not exist yet at that time (a new bullet). */
+    shown(key) { return !(this._hidden && this._hidden[key]); }
+    /** timeWeights helper: 1 at distance <= near, 0 at >= far, smooth in between. */
+    static nearW(d, near, far) {
+        const x = Math.max(0, Math.min(1, (far - d) / (far - near)));
+        return x * x * (3 - 2 * x);
+    }
+    /** timeWeights helper for a shared ball: 1 when much closer to you than to the opponent, 0 the other way. */
+    static sideW(dMe, dOpp, scale = 500) {
+        const x = Math.max(0, Math.min(1, 0.5 + (dOpp - dMe) / scale));
+        return x * x * (3 - 2 * x);
     }
 
     /** Solo games: { score, done, ... } shown to the opponent and reported to the server. */

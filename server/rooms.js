@@ -15,12 +15,15 @@ export class Rooms {
      * @param {()=>object[]} o.getPacks
      * @param {{byId:Map, prepared:Set, pickable:Function[]}} o.games
      * @param {boolean} o.debugDuels
+     * @param {string|null} [o.forceGame]  debug only: every room duel is this game id
      */
-    constructor({ send, getPacks, games, debugDuels }) {
+    constructor({ send, getPacks, games, debugDuels, forceGame = null }) {
         this.send = send;
         this.getPacks = getPacks;
         this.games = games;
         this.debugDuels = debugDuels;
+        this.forceGame = debugDuels && forceGame ? games.byId.get(forceGame) || null : null;
+        if (forceGame && debugDuels && !this.forceGame) console.log(`--force-game: no minigame "${forceGame}"`);
         this.rooms = new Map();
     }
 
@@ -259,7 +262,7 @@ export class Rooms {
     // -----------------------------------------------------------------------------------
 
     async startDuel(r, forcedGame = null) {
-        const G = forcedGame || pickGame(this.games.pickable, r.lastGameIds);
+        const G = forcedGame || this.forceGame || pickGame(this.games.pickable, r.lastGameIds);
         if (!G) {
             // no games at all: fall back to Nah so the room never gets stuck
             this.toAll(r, messageType.error, { message: 'No duel games are available. The chooser asks.' });

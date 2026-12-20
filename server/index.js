@@ -16,6 +16,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
 // DEBUG_DUELS=1 (or --debug-duels, handy on Windows): /?duel=<id> plays any minigame against a bot
 const DEBUG_DUELS = process.env.DEBUG_DUELS === '1' || process.argv.includes('--debug-duels');
+// with debug duels only: --force-game=<id> makes every room duel (two real players) that game
+const FORCE_GAME = DEBUG_DUELS ? (process.argv.find(a => a.startsWith('--force-game=')) || '').slice('--force-game='.length) || null : null;
 
 // ---------------------------------------------------------------------------------------
 // startup: packs and minigames (refuses to start on a broken minigame registry)
@@ -70,7 +72,7 @@ function send(plr, type, data = {}) {
     if (plr && plr.connected && !plr.isBot) sendRaw(plr.socket, type, data);
 }
 
-const rooms = new Rooms({ send, getPacks, games, debugDuels: DEBUG_DUELS });
+const rooms = new Rooms({ send, getPacks, games, debugDuels: DEBUG_DUELS, forceGame: FORCE_GAME });
 
 function forgetPlayer(plr) {
     clearTimeout(plr.graceTimer);

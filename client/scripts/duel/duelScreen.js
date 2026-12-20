@@ -187,6 +187,8 @@ export class DuelScreen {
             this.simTime = 0;
             this.seq = 0;
             this.inputLog = [];
+            // timeline for drawing: auth = server states (exact past), pred = predicted ticks after the newest one
+            this.tl = { auth: [], pred: [], lastSt: -1, w: {}, lag: null, ages: [], past: 0 };
             if (this.predict) this.conn.keepSyncing(true);
             this.controls = new Controls({
                 meta: G.meta, custom: G.customControls, canvas: this.canvas, surface: this.arena, strip: this.strip,
@@ -356,10 +358,21 @@ export class DuelScreen {
             this.simTime = Math.round(this.simTime / DT + 1) * DT;     // stay exactly on the tick grid
             g.elapsedMs = this.simTime;
             g.step(DT);
+            g.snapToState();
+            this.record(this.tl.pred, this.simTime);
             n++;
         }
         // far behind (the tab was in the background): jump; the next state from the server fixes the world
         if (target - this.simTime > DT * 8) this.simTime = target;
+        const p = this.tl.pred;
+        if (p.length > 60) p.splice(0, p.length - 60);
+    }
+
+    /** Adds the drawn objects of the simulation now (time t) to a timeline list. */
+    record(list, t) {
+        const g = this.game;
+        const v = g.visualState();
+        if (v) list.push({ t, v, mk: g.resetMark() });
     }
 
     /**
@@ -367,14 +380,25 @@ export class DuelScreen {
      * to where this client was. The visible jump is kept as an offset that fades out (smoothing).
      */
     reconcile(d) {
-        const g = this.game, me = this.data.playerIndex, DT = consts.duelTickMs;
+        const g = this.game, me = this.data.playerIndex, DT = consts.duelTickMs, tl = this.tl;
         const ack = Array.isArray(d.ack) ? Number(d.ack[me]) || 0 : 0;
         if (ack) this.inputLog = this.inputLog.filter(e => e.seq > ack);
-        const before = g.visualState();
+        const before = this.display();
         // the state's time is rounded to 0.1 ms: snap it to the 60 Hz tick grid both sides step on
         const st = Math.round(d.t / DT) * DT;
         const target = Math.max(this.simTime, st);
         g.setState(d.s);
+        // the server's state is exact history: keep it (about 1 s) for objects drawn in the past
+        if (st <= tl.lastSt - 0.01) tl.auth = [];        // older than what we had (resume): start over
+        if (st > tl.lastSt + 0.01 || !tl.auth.length) {
+            this.record(tl.auth, st);
+            tl.lastSt = st;
+            // how old the state is on arrival: the past is drawn just behind the late ones (jitter)
+            tl.ages.push(this.elapsed() - st);
+            if (tl.ages.length > 90) tl.ages.shift();
+        }
+        while (tl.auth.length > 2 && tl.auth[0].t < st - 1000) tl.auth.shift();
+        tl.pred = [];
         let t = st;
         g.elapsedMs = t;
         const log = this.inputLog;
@@ -383,22 +407,26 @@ export class DuelScreen {
         applyUpTo(t);
         let n = 0;
         while (t + DT <= target + 0.01 && n < 24) {
-            t += DT;
+            t = Math.round(t / DT + 1) * DT;        // exactly n * DT, like the server
             g.elapsedMs = t;
             g.step(DT);
+            g.snapToState();
+            this.record(tl.pred, t);
             applyUpTo(t);
             n++;
         }
         while (i < log.length) g.onInput(me, log[i++].input);
         this.simTime = t;
-        const after = g.visualState();
+        const after = this.display();
         if (!before || !after) return;
-        for (const k of Object.keys(after)) {
-            const a = after[k], b = before[k];
-            if (!b || !a) { delete g._vis[k]; continue; }
+        g._disp = after.pos; g._hidden = after.hidden;
+        // an object drawn on the other side of a reset (goal, new round) than before the correction
+        // (predicted wrongly, or not predicted): snap it, don't slide it across the field
+        for (const k of Object.keys(after.pos)) {
+            const a = after.pos[k], b = before.pos[k];
+            if (!b || !a || after.hidden[k] || before.hidden[k] || after.mk[k] !== before.mk[k]) { delete g._vis[k]; continue; }
             const o = g._vis[k] || [0, 0, 0];
             const dx = b[0] - a[0] + o[0], dy = b[1] - a[1] + o[1];
-            if (Math.hypot(dx, dy) > 140) { delete g._vis[k]; continue; }   // a reset (goal, new round): snap
             let da = 0;
             if (a.length > 2 && b.length > 2) {
                 da = b[2] - a[2] + (o[2] || 0);
@@ -414,15 +442,98 @@ export class DuelScreen {
         return Math.max(20, Math.min(250, r / 2 + 30));
     }
 
-    /** Fades the smoothing offsets (about 100 ms). */
+    /** Fades the smoothing offsets: own objects in about 70 ms, everything else in about 150 ms. */
     decayVis(dt) {
         const g = this.game;
-        const f = Math.exp(-dt / 70);
+        const own = new Set(g.ownKeys(this.data.playerIndex));
+        const fOwn = Math.exp(-dt / 70), fOther = Math.exp(-dt / 150);
         for (const k of Object.keys(g._vis)) {
-            const o = g._vis[k];
+            const o = g._vis[k], f = own.has(k) ? fOwn : fOther;
             o[0] *= f; o[1] *= f; o[2] = (o[2] || 0) * f;
             if (Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]) < 0.05) delete g._vis[k];
         }
+    }
+
+    /**
+     * Once per frame: moves the "past" time (just behind the newest server state) and each object's
+     * weight between past (0) and predicted present (1), then sets what render() draws.
+     */
+    updateDraw(dt) {
+        const g = this.game, tl = this.tl, me = this.data.playerIndex;
+        const vs = g.visualState();
+        if (!vs) { g._disp = null; return; }
+        // past = elapsed - lag; lag = 90th percentile of how old states are on arrival, + 4 ms
+        if (tl.ages.length) {
+            const s = tl.ages.slice().sort((a, b) => a - b);
+            const want = Math.max(0, s[Math.floor(s.length * 0.9)] + 4);
+            if (tl.lag === null) tl.lag = want;
+            else tl.lag += Math.max(-0.05 * dt, Math.min(0.05 * dt, want - tl.lag));   // drift slowly, no jumps
+        }
+        // present = between the last two predicted ticks, so motion is smooth at 90/120 Hz screens too
+        tl.now = Math.max(this.simTime - consts.duelTickMs, Math.min(this.simTime, this.elapsed() + this.lead() - consts.duelTickMs));
+        tl.past = Math.min(tl.now, this.elapsed() - (tl.lag ?? 0));
+        const span = Math.max(0, tl.now - tl.past);
+        let want = null;
+        // weights are decided on what the player sees (last frame's drawn positions)
+        try { want = g.timeWeights(Object.assign({}, vs, g._disp || {}), me); } catch (e) { want = null; }
+        want = want || {};
+        const own = new Set(g.ownKeys(me));
+        // the drawn time of an object may run at most 2x and at least 0.5x real speed while its weight changes
+        const up = span > 1 ? dt / span : 1, down = span > 1 ? 0.5 * dt / span : 1;
+        const w = {};
+        for (const k of Object.keys(vs)) {
+            const target = own.has(k) ? 1 : Math.max(0, Math.min(1, Number(want[k] ?? 1)));
+            const cur = tl.w[k];
+            w[k] = cur === undefined ? target : cur + Math.max(-down, Math.min(up, target - cur));
+        }
+        tl.w = w;
+        const d = this.display(vs);
+        g._disp = d ? d.pos : null;
+        g._hidden = d ? d.hidden : null;
+        g._dispMark = d ? d.mk : null;           // per key: the reset mark of what is drawn (tests read it)
+    }
+
+    /** Where each object is drawn (before the smoothing offset): { pos: {key: [x, y(, a)]}, hidden }. */
+    display(vs) {
+        const g = this.game, tl = this.tl;
+        vs = vs || g.visualState();
+        if (!vs) return null;
+        const pos = {}, hidden = {}, mk = {};
+        const seq = tl.auth.concat(tl.pred);
+        const now = tl.now ?? this.simTime;
+        const cur = g.resetMark();
+        for (const k of Object.keys(vs)) {
+            const w = tl.w[k] ?? 1;
+            if (!seq.length) { pos[k] = vs[k]; mk[k] = cur; continue; }
+            const v = this.sample(seq, k, tl.past + w * (now - tl.past));
+            mk[k] = this.sampledMark;
+            if (v) pos[k] = v; else { pos[k] = vs[k]; hidden[k] = true; }
+        }
+        return { pos, hidden, mk };
+    }
+
+    /**
+     * The position of key at time tau from the timeline (linear between ticks, no blend across a reset).
+     * Leaves the reset mark of the entry used in this.sampledMark.
+     */
+    sample(seq, k, tau) {
+        let i = seq.length - 1;
+        while (i >= 0 && seq[i].t > tau) i--;
+        if (i < 0) { this.sampledMark = seq[0].mk; return seq[0].v[k] || null; }
+        if (i === seq.length - 1) { this.sampledMark = seq[i].mk; return seq[i].v[k] || null; }
+        const a = seq[i], b = seq[i + 1];
+        const va = a.v[k], vb = b.v[k];
+        const f = b.t > a.t ? (tau - a.t) / (b.t - a.t) : 1;
+        this.sampledMark = f >= 0.5 ? b.mk : a.mk;
+        if (!va || !vb) return (f >= 0.5 ? vb : va) || null;
+        if (a.mk !== b.mk) return f >= 0.5 ? vb : va;
+        this.sampledMark = a.mk;
+        const out = [va[0] + (vb[0] - va[0]) * f, va[1] + (vb[1] - va[1]) * f];
+        if (va.length > 2 && vb.length > 2) {
+            const da = Math.atan2(Math.sin(vb[2] - va[2]), Math.cos(vb[2] - va[2]));
+            out.push(va[2] + da * f);
+        }
+        return out;
     }
 
     setPaused(on, { waitingFor = '', secondsLeft = 0 } = {}) {
@@ -557,6 +668,7 @@ export class DuelScreen {
                 if (started && !this.paused && !this.ended) this.advanceSim(elapsed + this.lead());
                 g.elapsedMs = started ? this.simTime : elapsed;
                 this.decayVis(dt);
+                if (started) this.updateDraw(dt); else g._disp = g._hidden = null;
             } else if (meta.kind === 'realtime') {
                 const { snap, alpha: a } = this.net.sample(elapsed - consts.interpolationDelayMs);
                 alpha = a;

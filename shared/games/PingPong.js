@@ -277,6 +277,15 @@ export class PingPong extends Minigame {
         const b = this.ball, p = this.pads;
         return { ball: [b.x, b.y], p0: [p[0].x, p[0].y], p1: [p[1].x, p[1].y] };
     }
+    ownKeys(me) { return ['p' + me]; }
+    /** The ball jumps to the serve spot when the point pause ends, not when the score changes. */
+    resetMark() { return (this.scores[0] + this.scores[1]) * 2 + (this.state === 'point' ? 1 : 0); }
+    /** The opponent's paddle in the server's past; the ball in the past near it and predicted near you. */
+    timeWeights(vs, me) {
+        const o = 1 - me, B = vs.ball, a = vs['p' + me], b = vs['p' + o];
+        const dMe = Math.hypot(B[0] - a[0], B[1] - a[1]), dOpp = Math.hypot(B[0] - b[0], B[1] - b[1]);
+        return { ['p' + o]: 0, ball: Minigame.sideW(dMe, dOpp, 500) };
+    }
 
     // ---------------------------------------------------------------- client
     applySnapshot(s) {

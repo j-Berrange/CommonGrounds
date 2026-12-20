@@ -251,6 +251,12 @@ export class Racing extends Minigame {
     visualState() {
         return { c0: [this.cars[0].x, this.cars[0].y, this.cars[0].h], c1: [this.cars[1].x, this.cars[1].y, this.cars[1].h] };
     }
+    ownKeys(me) { return ['c' + me]; }
+    /** The other car in the server's past unless it is close to yours (so bumps line up). */
+    timeWeights(vs, me) {
+        const o = 1 - me, a = vs['c' + me], b = vs['c' + o];
+        return { ['c' + o]: Minigame.nearW(Math.hypot(a[0] - b[0], a[1] - b[1]), 2 * CAR_R + 20, 2 * CAR_R + 140) };
+    }
 
     applySnapshot(s) {
         if (this.sim) return;
@@ -280,11 +286,23 @@ export class Racing extends Minigame {
 
         ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, H);
 
-        // ---- world (camera follows own car, heading up)
+        // ---- world (camera eases after own car, heading up): position ~90 ms behind, turn ~150 ms
+        const t = Number(view.serverNow) || 0;
+        let cam = this._cam;
+        if (!cam || t - cam.t > 500 || t < cam.t || Math.hypot(myC.x - cam.x, myC.y - cam.y) > 200) {
+            cam = this._cam = { x: myC.x, y: myC.y, h: myC.h, t };
+        } else if (t > cam.t) {
+            const dt = t - cam.t;
+            const kp = 1 - Math.exp(-dt / 90), kh = 1 - Math.exp(-dt / 150);
+            cam.x += (myC.x - cam.x) * kp;
+            cam.y += (myC.y - cam.y) * kp;
+            cam.h += Math.atan2(Math.sin(myC.h - cam.h), Math.cos(myC.h - cam.h)) * kh;
+            cam.t = t;
+        }
         ctx.save();
         ctx.translate(W / 2, H * 0.68);
-        ctx.rotate(-myC.h - Math.PI / 2);
-        ctx.translate(-myC.x, -myC.y);
+        ctx.rotate(-cam.h - Math.PI / 2);
+        ctx.translate(-cam.x, -cam.y);
 
         ctx.lineJoin = 'round'; ctx.lineCap = 'round';
         const path = () => {
