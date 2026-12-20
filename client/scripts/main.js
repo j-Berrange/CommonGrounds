@@ -666,7 +666,8 @@ window.addEventListener('keydown', (e) => {
         return;
     }
     if (typing || modal.isOpen || steal.current || e.ctrlKey || e.metaKey || e.altKey) return;
-    const onButton = t && (t.tagName === 'BUTTON' || t.getAttribute('role') === 'button' || t.getAttribute('role') === 'switch');
+    const role = t && t.getAttribute ? t.getAttribute('role') : null;     // target may be document/window
+    const onButton = t && (t.tagName === 'BUTTON' || role === 'button' || role === 'switch');
     if (e.code === 'Space' && !onButton) { e.preventDefault(); pull(); return; }
     if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
         setLevel(Number(e.code.slice(-1)));
