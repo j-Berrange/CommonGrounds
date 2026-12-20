@@ -1,0 +1,192 @@
+// The base class of every duel minigame (section 12.1).
+//
+// ONE class per file in shared/games/, file name = class name, plus one line in registry.js.
+// The same file runs on the server (authoritative simulation) and in the browser (drawing,
+// prediction, solo play). It must not touch the DOM or Node APIs at import time, and
+// render() only uses the canvas context it is given. Server-only work goes in
+// `static async serverPrepare()` with a dynamic `await import(...)`.
+//
+// The framework (server/duelRunner.js, client/scripts/duel/*) only ever calls the methods
+// below. Never edit the framework to add a game; see README "Adding a minigame".
+//
+// ---------------------------------------------------------------------------------------
+// TIME
+//   this.elapsedMs   game time in ms since GO. The framework keeps it up to date on both
+//                    sides before step()/render(); it stops while the duel is paused.
+//   this.startAt     server time (ms) of GO. Moves forward after a pause.
+//   this.now()       current server time (ms). Use it to turn an input's `t` (server time)
+//                    into game time: t - this.startAt.
+//
+// KINDS (meta.kind)
+//   realtime  server steps at 60 Hz, snapshots at 30 Hz. The client does NOT step; it applies
+//             interpolated snapshots (keys listed in meta.interpolate are blended) and draws
+//             its own paddle/body from its own input (prediction, in onInput on the client).
+//   turn      server applies moves and steps timers; client applies the latest snapshot.
+//   event     server owns all timing and counting; client sends taps.
+//   solo      each client runs its own copy (the client calls step()), sends progress with
+//             getProgress(); the server instance only receives reports (onReport) and decides
+//             in isFinished()/onTimeUp(). The opponent's score is shown in the top bar.
+//
+// WHAT THE CLIENT FRAMEWORK CALLS, PER KIND
+//   every input     client: input = prepareInput(input); onInput(playerIndex, input) locally
+//                   (prediction / solo play), then sends it to the server (not for solo).
+//   realtime        each frame: applySnapshot(blended snapshot at server time - 100 ms), render().
+//                   So applySnapshot must be cheap and must not reset local-only state.
+//   turn, event     applySnapshot(latest) when a snapshot arrives; render() each frame.
+//   solo            step(dt) and render() each frame; applySnapshot(latest) when one arrives
+//                   (carries the opponent's score and any server-side phase, e.g. sudden death);
+//                   getProgress() is sent ~4 times a second and once more when done is true.
+//
+// ARENA AND INPUTS
+//   The arena is 540 x 960 (portrait). Player 0 = blue (colors.p1), player 1 = red (colors.p2).
+//   meta.twoEnded: player 1's screen is rotated 180°, so in canonical coordinates player 0's
+//   side is the BOTTOM half and player 1's side is the TOP half. All inputs arrive already
+//   un-rotated into canonical coordinates: pointer/drag/grid x,y are arena coordinates, and
+//   joystick vectors and swipe directions are turned 180° for player 1 too.
+//   Input shapes (one per declared control):
+//     pointer  { id, x, y, down }             drag   { id, phase: "start"|"move"|"end", x, y }
+//     joystick { id, x, y } each -1..1, x right, y DOWN (screen), sent on change and at release (0,0)
+//     button   { id, down }                    swipe  { id, dir: "up"|"down"|"left"|"right" }
+//     tap      { id, t }  t = server time ms   lanes  { id, lane, down, t }
+//     grid     { id, x, y }
+//   The server must treat every input as untrusted: check id, types, ranges and rates.
+//
+// RENDER
+//   render(ctx, view) draws the whole 540 x 960 arena in canonical coordinates; the framework
+//   already rotated the context for player 1 in twoEnded games (view.flipped = true). Use
+//   util/draw.js text() so text stays upright. view.colors: bg, ink, muted, line, card, panel,
+//   p1, p2, accent. The top bar (names, scores from this.scores, time left, getHud()) is drawn
+//   by the framework, not by the game.
+//
+// ASSETS (client)
+//   loadAssets(api): api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>";
+//   api.audioContext() -> one shared, already-resumed AudioContext (or null if unavailable).
+//
+// CONTRACT FOR ENDING
+//   isFinished() returns null, or { winner: 0|1, reason: "win" }.
+//   onTimeUp(final) is called when meta.maxDurationMs is reached (final = false). It returns
+//     { winner: 0|1 }, or { overtimeMs: n } to keep playing a sudden-death phase for up to n ms
+//     (isFinished() still ends it early). When that overtime runs out (or the total overtime
+//     passes consts.duelMaxOvertimeMs) it is called again with final = true and then MUST
+//     return { winner: 0|1 }: apply the last tie-break (e.g. this.rng) so there is always one.
+//
+// OPTIONAL HOOKS (all have safe defaults here)
+//   prepareInput(input)        client: change/extend an input right before it is sent.
+//   botInput(playerIndex, rng) debug bot (DEBUG_DUELS=1 and tools/simulateGames.js): return a
+//                              smarter input, false to send nothing this time, or null to let
+//                              the bot send a random input built from meta.controls.
+//   getHud()                   short status line for the top bar, e.g. "Round 2 of 3".
+//   onPause() / onResume()     client: the duel was paused / resumed (stop audio etc.).
+//   static customControls(api) build unusual controls yourself (api = see controls.js).
+// ---------------------------------------------------------------------------------------
+
+import { makeRng } from './util/random.js';
+
+export const MINIGAME_KINDS = Object.freeze(['realtime', 'turn', 'event', 'solo']);
+export const CONTROL_TYPES = Object.freeze(['pointer', 'drag', 'joystick', 'button', 'swipe', 'tap', 'lanes', 'grid']);
+
+export class Minigame {
+    // ---- metadata: every subclass overrides this ----
+    static meta = {
+        id: 'base',                 // unique, camelCase, also the minigameFiles folder name
+        title: 'Base',
+        goal: 'One line shown on the intro screen.',
+        kind: 'realtime',           // "realtime" | "turn" | "event" | "solo"
+        maxDurationMs: 60000,       // time cap; the framework enforces it
+        howTo: { touch: 'Drag your paddle.', keys: 'Move the mouse.' },
+        controls: [],               // declared inputs, built by controls.js
+        twoEnded: false,            // true = player 1 sees the arena rotated 180° (own side at the bottom)
+        assets: [],                 // files in shared/minigameFiles/<id>/ the client must load before duelReady
+        enabled: true,              // false = never picked at random (work in progress)
+        interpolate: []             // realtime: top-level snapshot keys whose numbers are blended between snapshots
+    };
+
+    // ---- server side (prepare once at startup) ----
+    /** ctx: { filesDir, log }. Return false to disable the game (e.g. no usable songs). */
+    static async serverPrepare(ctx) { }
+    /** Per-duel choices sent to both clients in duelIntro.extra (e.g. which song or track). */
+    static pickExtra(rng) { return {}; }
+
+    // ---- both sides ----
+    constructor({ seed, playerNames, playerIndex, extra, isServer }) {
+        this.seed = seed;
+        this.playerNames = playerNames;
+        this.playerIndex = playerIndex;        // null on the server
+        this.extra = extra || {};
+        this.isServer = isServer;
+        this.rng = makeRng(seed);              // seeded random, never Math.random inside a game
+        this.scores = [0, 0];
+        this.elapsedMs = 0;
+        this.startAt = 0;
+        this.reports = [null, null];           // solo: last accepted report per player (server)
+        this.opponentDone = false;             // solo: set on the client from snapshots
+        this._clock = () => Date.now();
+    }
+
+    /** Framework only: sets the server-time clock. */
+    attachClock(fn) { this._clock = fn; }
+    /** Current server time in ms. */
+    now() { return this._clock(); }
+
+    /** Build the world. May be async (e.g. await loadRapier()). */
+    init() { }
+    /** Server: validate and apply. Client: apply own input for prediction. */
+    onInput(playerIndex, input) { }
+    /** Advance the simulation (server 60 Hz; client only for solo games). */
+    step(dtMs) { }
+
+    /** Small JSON the server sends as duelState. */
+    getSnapshot() {
+        if (this.constructor.meta.kind === 'solo') {
+            return { scores: this.scores.slice(), done: this.reports.map(r => !!(r && r.done)) };
+        }
+        return {};
+    }
+
+    /** Client: receive server state. */
+    applySnapshot(snapshot) {
+        if (this.constructor.meta.kind === 'solo' && snapshot && Array.isArray(snapshot.scores)) {
+            const other = this.playerIndex === 0 ? 1 : 0;
+            this.scores[other] = snapshot.scores[other];
+            this.opponentDone = !!(snapshot.done && snapshot.done[other]);
+        }
+    }
+
+    /** Solo games: { score, done, ... } shown to the opponent and reported to the server. */
+    getProgress() { return null; }
+
+    /** Server, solo games: a report arrived. Default: keep it if plausible and copy its score. */
+    onReport(playerIndex, report) {
+        if (!report || typeof report !== 'object') return;
+        if (!this.validateReport(playerIndex, report)) return;
+        const prev = this.reports[playerIndex];
+        if (prev && prev.done) return;         // a finished run cannot change any more
+        this.reports[playerIndex] = report;
+        this.scores[playerIndex] = report.score;
+    }
+
+    /** Server, solo games: is this report possible? Override with the game's real limits. */
+    validateReport(playerIndex, report) {
+        return typeof report.score === 'number' && Number.isFinite(report.score) && report.score >= 0;
+    }
+
+    /** null, or { winner: 0 | 1, reason: "win" } */
+    isFinished() { return null; }
+    /** Called at maxDurationMs. See CONTRACT FOR ENDING above. */
+    onTimeUp(final) { return { winner: this.scores[1] > this.scores[0] ? 1 : 0 }; }
+
+    // ---- optional hooks ----
+    prepareInput(input) { return input; }
+    botInput(playerIndex, rng) { return null; }
+    getHud() { return null; }
+    onPause() { }
+    onResume() { }
+
+    // ---- client only ----
+    /** api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>" */
+    async loadAssets(api) { }
+    /** view: { width: 540, height: 960, alpha, now, serverNow, playerIndex, colors, flipped, paused } */
+    render(ctx, view) { }
+    /** Free physics worlds, audio, timers. */
+    destroy() { }
+}

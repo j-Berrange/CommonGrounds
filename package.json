@@ -1,0 +1,31 @@
+{
+  "name": "common-grounds-online",
+  "version": "1.0.0",
+  "description": "A two-player conversation card game with mini-game duels.",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "nodemon server/index.js",
+    "test:games": "node tools/simulateGames.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@dimforge/rapier2d-deterministic-compat": "^0.19.3",
+    "@tonejs/midi": "^2.0.28",
+    "express": "^5.2.1",
+    "ws": "^8.21.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  },
+  "nodemonConfig": {
+    "watch": ["server", "shared"],
+    "ignore": ["shared/packs.json", "shared/minigameFiles/**"],
+    "ext": "js,json"
+  }
+}

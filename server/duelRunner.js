@@ -1,0 +1,337 @@
+// Runs ANY Minigame instance on the server (section 12.1): 60 Hz loop, inputs, snapshots,
+// time cap + overtime, pause, forfeit. Knows no game by name.
+
+import path from 'path';
+import { consts } from '../shared/constant.js';
+import { Minigame, MINIGAME_KINDS, CONTROL_TYPES } from '../shared/games/Minigame.js';
+import { makeRng, randomSeed } from '../shared/games/util/random.js';
+
+const SNAPSHOT_MS = { realtime: 1000 / 30, turn: 1000 / 15, event: 1000 / 20, solo: 200 };
+const MAX_STEPS_PER_TICK = 10;
+
+// ---------------------------------------------------------------------------------------
+// Registry checks and preparation (startup)
+// ---------------------------------------------------------------------------------------
+
+/** Throws one Error listing every problem, so the server refuses to start (12.4). */
+export function validateRegistry(list) {
+    const problems = [];
+    if (!Array.isArray(list) || list.length === 0) problems.push('MINIGAMES must be a non-empty array.');
+    const seen = new Map();
+    (list || []).forEach((G, i) => {
+        const label = (G && G.name) || `entry #${i}`;
+        if (typeof G !== 'function' || !(G.prototype instanceof Minigame)) {
+            problems.push(`${label} does not extend Minigame.`);
+            return;
+        }
+        if (!Object.prototype.hasOwnProperty.call(G, 'meta') || !G.meta || typeof G.meta !== 'object') {
+            problems.push(`${label} has no own "static meta".`);
+            return;
+        }
+        const m = G.meta;
+        if (typeof m.id !== 'string' || !/^[a-z][A-Za-z0-9]*$/.test(m.id)) problems.push(`${label}: meta.id must be camelCase text.`);
+        if (typeof m.title !== 'string' || !m.title) problems.push(`${label}: meta.title is missing.`);
+        if (typeof m.goal !== 'string' || !m.goal) problems.push(`${label}: meta.goal is missing.`);
+        if (!MINIGAME_KINDS.includes(m.kind)) problems.push(`${label}: meta.kind must be one of ${MINIGAME_KINDS.join(', ')}.`);
+        if (typeof m.maxDurationMs !== 'number' || !(m.maxDurationMs > 0)) problems.push(`${label}: meta.maxDurationMs must be a positive number.`);
+        if (!m.howTo || typeof m.howTo.touch !== 'string' || typeof m.howTo.keys !== 'string') problems.push(`${label}: meta.howTo needs "touch" and "keys" text.`);
+        if (!Array.isArray(m.controls)) problems.push(`${label}: meta.controls must be an array.`);
+        else m.controls.forEach((c, k) => {
+            if (!c || !CONTROL_TYPES.includes(c.type)) problems.push(`${label}: meta.controls[${k}].type must be one of ${CONTROL_TYPES.join(', ')}.`);
+            if (!c || typeof c.id !== 'string' || !c.id) problems.push(`${label}: meta.controls[${k}] needs an id.`);
+        });
+        if (m.assets !== undefined && !Array.isArray(m.assets)) problems.push(`${label}: meta.assets must be an array.`);
+        if (typeof m.id === 'string') {
+            if (seen.has(m.id)) problems.push(`Duplicate minigame id "${m.id}" (${seen.get(m.id)} and ${label}).`);
+            else seen.set(m.id, label);
+        }
+    });
+    if (problems.length) {
+        throw new Error('Minigame registry is invalid (shared/games/registry.js):\n  - ' + problems.join('\n  - '));
+    }
+}
+
+/**
+ * Loads the registry, validates it, and runs every game's serverPrepare once.
+ * Returns { all, byId, prepared:Set<id>, pickable: Class[] }.
+ */
+export async function loadMinigames(filesRoot) {
+    const { MINIGAMES } = await import('../shared/games/registry.js');
+    validateRegistry(MINIGAMES);
+    const byId = new Map(MINIGAMES.map(G => [G.meta.id, G]));
+    const prepared = new Set();
+    for (const G of MINIGAMES) {
+        const id = G.meta.id;
+        const log = (...a) => console.log(`[game ${id}]`, ...a);
+        try {
+            const r = await G.serverPrepare({ filesDir: path.join(filesRoot, id), log });
+            if (r === false) { console.warn(`[game ${id}] serverPrepare returned false: left out of duels`); continue; }
+            prepared.add(id);
+        } catch (err) {
+            console.error(`[game ${id}] serverPrepare failed, game left out:`, err);
+        }
+    }
+    const pickable = MINIGAMES.filter(G => G.meta.enabled !== false && prepared.has(G.meta.id));
+    console.log(`[games] ${pickable.length} of ${MINIGAMES.length} minigames in the random pick: ${pickable.map(G => G.meta.id).join(', ')}`);
+    return { all: MINIGAMES, byId, prepared, pickable };
+}
+
+/** Random game, never one of the last (up to) 3 played, fewer if fewer games exist. */
+export function pickGame(pickable, lastIds) {
+    if (!pickable.length) return null;
+    const avoid = Math.min(consts.duelRecentGames, pickable.length - 1);
+    const recent = new Set(lastIds.slice(-avoid).filter(Boolean));
+    const options = avoid > 0 ? pickable.filter(G => !recent.has(G.meta.id)) : pickable;
+    const list = options.length ? options : pickable;
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+// ---------------------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------------------
+
+export class DuelRunner {
+    /**
+     * @param {object} o
+     * @param {typeof Minigame} o.GameClass
+     * @param {string[]} o.playerNames  [name0, name1]
+     * @param {(playerIndex:number, type:string, data:object)=>void} o.send
+     * @param {(winnerIndex:number, reason:string)=>void} o.onEnd
+     * @param {()=>number} [o.clock]   server time source (tools/simulateGames.js passes a fake one)
+     * @param {boolean} [o.manual]     true = no timers; the caller calls tick() itself
+     */
+    constructor({ GameClass, playerNames, send, onEnd, clock = Date.now, manual = false }) {
+        this.clock = clock;
+        this.manual = manual;
+        this.GameClass = GameClass;
+        this.meta = GameClass.meta;
+        this.playerNames = playerNames;
+        this.send = send;
+        this.onEnd = onEnd;
+        this.seed = randomSeed();
+        this.extra = GameClass.pickExtra(makeRng(this.seed ^ 0x5bd1e995)) || {};
+        this.game = null;
+        this.readySet = new Set();
+        this.startAt = null;
+        this.started = false;          // the 60 Hz loop is running
+        this.ended = false;
+        this.paused = null;            // { index, since, secondsLeft }
+        this.timer = null;
+        this.pauseTimer = null;
+        this.readyTimer = null;
+        this.lastTick = 0;
+        this.acc = 0;
+        this.lastSnapshotAt = 0;
+        this.lastSnapshotJson = '';
+        this.timeUpCalled = false;
+        this.overtimeEnd = null;
+        this.inputWindow = [{ t: 0, n: 0 }, { t: 0, n: 0 }];
+    }
+
+    async init() {
+        this.game = new this.GameClass({
+            seed: this.seed, playerNames: this.playerNames, playerIndex: null, extra: this.extra, isServer: true
+        });
+        this.game.attachClock(() => this.clock());
+        await this.game.init();
+    }
+
+    /** duelIntro data for one player. */
+    introFor(i) {
+        const m = this.meta;
+        return {
+            gameId: m.id, title: m.title, goal: m.goal, kind: m.kind, howTo: m.howTo,
+            seed: this.seed, playerIndex: i, extra: this.extra, playerNames: this.playerNames,
+            maxDurationMs: m.maxDurationMs, twoEnded: !!m.twoEnded
+        };
+    }
+
+    /** Sends the intro; starts anyway if a client never reports ready. */
+    begin() {
+        for (const i of [0, 1]) this.send(i, 'duelIntro', this.introFor(i));
+        if (!this.manual) this.readyTimer = setTimeout(() => { if (!this.startAt && !this.paused) this.scheduleStart(); }, consts.duelReadyTimeoutMs);
+    }
+
+    ready(i) {
+        if (this.ended || this.startAt) return;
+        this.readySet.add(i);
+        if (this.readySet.size >= 2 && !this.paused) this.scheduleStart();
+    }
+
+    scheduleStart() {
+        if (this.startAt || this.ended) return;
+        clearTimeout(this.readyTimer);
+        this.startAt = this.clock() + consts.duelCountdownLeadMs;
+        this.game.startAt = this.startAt;
+        for (const i of [0, 1]) this.send(i, 'duelStart', { startAt: this.startAt });
+        this.lastTick = this.clock();
+        if (!this.manual) this.timer = setInterval(() => this.tick(), consts.duelTickMs);
+    }
+
+    /** What a reconnecting client needs to rebuild the duel. */
+    resumeInfo(i) {
+        return {
+            intro: this.introFor(i),
+            startAt: this.startAt,
+            paused: !!this.paused,
+            elapsedMs: this.game ? this.game.elapsedMs : 0,
+            snapshot: this.safe(() => this.game.getSnapshot(), {})
+        };
+    }
+
+    tick() {
+        if (this.ended) return;
+        const now = this.clock();
+        if (this.paused) { this.lastTick = now; return; }
+        if (now < this.startAt) { this.lastTick = now; return; }
+        if (!this.started) { this.started = true; this.lastTick = this.startAt; }
+        this.acc += now - this.lastTick;
+        this.lastTick = now;
+        const dt = consts.duelTickMs;
+        let steps = 0;
+        while (this.acc >= dt && steps < MAX_STEPS_PER_TICK) {
+            this.acc -= dt;
+            steps++;
+            this.game.elapsedMs += dt;
+            if (this.meta.kind !== 'solo') {
+                if (!this.safe(() => { this.game.step(dt); return true; }, false)) return this.fallbackEnd();
+            }
+            if (this.checkEnd()) return;
+        }
+        if (steps === MAX_STEPS_PER_TICK) this.acc = 0;   // never spiral after a long stall
+        this.maybeSnapshot(now);
+    }
+
+    maybeSnapshot(now, force = false) {
+        if (!force && now - this.lastSnapshotAt < SNAPSHOT_MS[this.meta.kind]) return;
+        const snap = this.safe(() => this.game.getSnapshot(), null);
+        if (snap === null) return;
+        const json = JSON.stringify(snap);
+        const cap = this.overtimeEnd ?? this.meta.maxDurationMs;
+        // realtime always sends (the client interpolates on timestamps); others only on change
+        if (!force && this.meta.kind !== 'realtime' && json === this.lastSnapshotJson && now - this.lastSnapshotAt < 1000) return;
+        this.lastSnapshotAt = now;
+        this.lastSnapshotJson = json;
+        const data = { t: Math.round(this.game.elapsedMs), cap, s: snap, hud: this.safe(() => this.game.getHud(), null) };
+        for (const i of [0, 1]) this.send(i, 'duelState', data);
+    }
+
+    /** Returns true when the duel ended. */
+    checkEnd() {
+        const fin = this.safe(() => this.game.isFinished(), null);
+        if (fin && (fin.winner === 0 || fin.winner === 1)) { this.end(fin.winner, fin.reason || 'win'); return true; }
+        const t = this.game.elapsedMs;
+        if (!this.timeUpCalled && t >= this.meta.maxDurationMs) {
+            this.timeUpCalled = true;
+            const r = this.safe(() => this.game.onTimeUp(false), null);
+            if (r && (r.winner === 0 || r.winner === 1)) { this.end(r.winner, 'time'); return true; }
+            if (r && r.overtimeMs > 0) {
+                this.overtimeEnd = t + Math.min(r.overtimeMs, consts.duelMaxOvertimeMs);
+                this.maybeSnapshot(this.clock(), true);
+                return false;
+            }
+            return this.finalTimeUp();
+        }
+        if (this.overtimeEnd !== null && t >= this.overtimeEnd) return this.finalTimeUp();
+        return false;
+    }
+
+    finalTimeUp() {
+        const r = this.safe(() => this.game.onTimeUp(true), null);
+        if (r && (r.winner === 0 || r.winner === 1)) this.end(r.winner, 'time');
+        else this.fallbackEnd();
+        return true;
+    }
+
+    /** Last resort so a buggy game can never leave a room stuck: higher score, else coin flip. */
+    fallbackEnd() {
+        const s = (this.game && this.game.scores) || [0, 0];
+        const w = s[0] === s[1] ? (Math.random() < 0.5 ? 0 : 1) : (s[1] > s[0] ? 1 : 0);
+        this.end(w, 'time');
+        return true;
+    }
+
+    input(i, input) {
+        if (this.ended || !this.started || this.paused) return;
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+        if (this.meta.kind === 'solo') return;
+        // rate limit per player
+        const w = this.inputWindow[i];
+        const now = this.clock();
+        if (now - w.t >= 1000) { w.t = now; w.n = 0; }
+        if (++w.n > consts.duelInputsPerSecond) return;
+        this.safe(() => this.game.onInput(i, input));
+        this.checkEnd();
+    }
+
+    report(i, report) {
+        if (this.ended || !this.started) return;
+        if (this.meta.kind !== 'solo' || !report || typeof report !== 'object') return;
+        this.safe(() => this.game.onReport(i, report));
+        this.checkEnd();
+    }
+
+    pause(i, waitingName) {
+        if (this.ended || this.paused) return;
+        this.paused = { index: i, since: this.clock(), secondsLeft: Math.round(consts.duelGraceMs / 1000), name: waitingName };
+        const other = i === 0 ? 1 : 0;
+        const announce = () => this.send(other, 'duelPaused', { waitingFor: waitingName, secondsLeft: this.paused.secondsLeft });
+        announce();
+        this.pauseTimer = setInterval(() => {
+            if (!this.paused) return;
+            this.paused.secondsLeft -= 1;
+            if (this.paused.secondsLeft <= 0) { this.forfeit(i); return; }
+            announce();
+        }, 1000);
+    }
+
+    resume(i) {
+        if (this.ended || !this.paused || this.paused.index !== i) return;
+        clearInterval(this.pauseTimer);
+        const shift = this.clock() - this.paused.since;
+        this.paused = null;
+        if (this.startAt) {
+            if (this.started || this.clock() > this.startAt - consts.duelCountdownLeadMs) {
+                this.startAt += shift;
+                this.game.startAt = this.startAt;
+            }
+            this.lastTick = this.clock();
+        } else if (this.readySet.size >= 2) {
+            this.scheduleStart();
+        }
+        for (const k of [0, 1]) this.send(k, 'duelResumed', { startAt: this.startAt, waitingFor: null, secondsLeft: 0 });
+        this.maybeSnapshot(this.clock(), true);
+    }
+
+    forfeit(i) {
+        this.end(i === 0 ? 1 : 0, 'forfeit');
+    }
+
+    end(winner, reason) {
+        if (this.ended) return;
+        this.ended = true;
+        this.cleanup();
+        this.onEnd(winner, reason);
+    }
+
+    cleanup() {
+        clearInterval(this.timer);
+        clearInterval(this.pauseTimer);
+        clearTimeout(this.readyTimer);
+        this.timer = this.pauseTimer = this.readyTimer = null;
+    }
+
+    destroy() {
+        this.ended = true;
+        this.cleanup();
+        this.safe(() => this.game && this.game.destroy());
+    }
+
+    safe(fn, fallback) {
+        try { return fn(); }
+        catch (err) {
+            console.error(`[duel ${this.meta.id}] game error:`, err);
+            return fallback;
+        }
+    }
+}

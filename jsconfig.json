@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "target": "ESNext",
+    "checkJs": false,
+    "paths": {
+      "/shared/*": ["./shared/*"]
+    }
+  },
+  "include": ["client/**/*", "shared/**/*", "server/**/*", "tools/**/*"]
+}
