@@ -505,14 +505,22 @@ conn.on(messageType.roomState, (s) => {
     });
     if (!s.you.heldCard && !showQ && !s.you.history.length) table.showIntro();
     steal.hide();
-    if (s.offer) {
+    // a running duel owns the screen: after a reconnect nothing of the table (offer popups,
+    // lobby, packs, level picker) may open on top of it. The offer stays decided by the duel.
+    const duelRunning = !!(s.duel && s.duel.intro);
+    if (duelRunning) {
+        if (panel.isOpen) panel.close();
+        if (state.levelPickerOpen) closeLevelPicker();
+        modal.close();
+    }
+    if (s.offer && !duelRunning) {
         if (s.offer.targetId === youId()) steal.showOffer({ fromName: s.offer.chooserName, card: s.offer.card });
         else {
             if (!s.you.heldCard) table.restore({ a: s.offer.card, history: s.you.history });
             steal.showWaiting({ toName: s.offer.targetName, card: s.offer.card });
         }
     }
-    if (s.duel && s.duel.intro) {
+    if (duelRunning) {
         state.inDuel = true;
         doc.cardLayer.classList.add('hidden');
         refreshTopButtons();
@@ -560,7 +568,7 @@ conn.on(messageType.cardPulled, ({ card, counts: c }) => {
 conn.on(messageType.reshuffled, ({ level }) => toast(texts.reshuffled(level), 'info'));
 
 conn.on(messageType.stealOffer, ({ fromName, card }) => {
-    if (!state.room) return;
+    if (!state.room || state.inDuel) return;
     state.room.phase = 'offer';
     if (panel.isOpen) panel.close();
     if (state.levelPickerOpen) closeLevelPicker();
@@ -570,7 +578,7 @@ conn.on(messageType.stealOffer, ({ fromName, card }) => {
 });
 
 conn.on(messageType.offerSent, ({ toName, card }) => {
-    if (!state.room) return;
+    if (!state.room || state.inDuel) return;
     state.room.phase = 'offer';
     steal.showWaiting({ toName, card });
     refreshAction();

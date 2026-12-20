@@ -126,6 +126,7 @@ export class DuelScreen {
         this.data = data;
         this.startAt = null;
         this.paused = false;
+        this.pauseEvent = null;     // newest duelPaused / duelResumed that arrived while the game was loading
         this.cap = data.maxDurationMs;
         this.serverHud = null;
         this.lastReportAt = 0;
@@ -207,9 +208,14 @@ export class DuelScreen {
         }
 
         if (resume) {
+            // after a reconnect the server sends the room state (still paused) and THEN resumes the duel;
+            // that duelResumed usually arrives while the game is loading, so it beats the snapshot
+            const ev = this.pauseEvent;
             if (resume.snapshot && this.game) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot, ack: resume.ack });
-            if (resume.startAt) this.start(resume.startAt, { skipCountdown: this.conn.serverNow() > resume.startAt });
-            if (resume.paused) this.setPaused(true);
+            const startAt = ev && !ev.on && ev.d && ev.d.startAt ? ev.d.startAt : resume.startAt;
+            if (startAt) this.start(startAt, { skipCountdown: this.conn.serverNow() > startAt });
+            if (ev ? ev.on : resume.paused) this.setPaused(true, ev && ev.on ? ev.d : {});
+            else this.setPaused(false);
         }
     }
 
@@ -450,9 +456,10 @@ export class DuelScreen {
         this.pauseCount.textContent = String(secondsLeft);
     }
 
-    onPaused(d) { this.setPaused(true, d); }
+    onPaused(d) { this.pauseEvent = { on: true, d }; this.setPaused(true, d); }
 
     onResumed(d) {
+        this.pauseEvent = { on: false, d };
         if (typeof d.startAt === 'number' && d.startAt) {
             this.startAt = d.startAt;
             if (this.game) this.game.startAt = d.startAt;
