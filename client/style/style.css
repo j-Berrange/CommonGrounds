@@ -187,8 +187,8 @@ button:disabled { cursor: default; }
 .banner-space { height: var(--banner-h); width: 100%; position: relative; }
 .question-banner {
     position: absolute;
-    left: -40px;
-    right: -40px;
+    left: 0;
+    right: 0;
     bottom: 0;
     padding-bottom: 8px;
     text-align: center;

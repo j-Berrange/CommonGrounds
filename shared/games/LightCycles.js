@@ -2,11 +2,11 @@
 // the round. Crash into any wall or trail and you lose the round; both crashing on the same grid
 // tick is a draw and the round replays. Best of 3 (first to 2).
 //
-// The server simulates on a grid tick (cells per second, rising). The client never steps: it
-// applies interpolated snapshots. A snapshot holds the bike heads (cell centres, interpolated)
-// and each trail as a short list of corner cells (flat cell indexes), so it stays small.
-// Turn input is queued (max 2) and applied at the next grid cell. No client prediction: the
-// bikes are grid-locked and fast, interpolating the heads is enough.
+// The simulation runs on a grid tick (cells per second, rising) on the server and, predicted,
+// on each client (meta.predict). getState() holds each trail as a short list of corner cells
+// (flat cell indexes); setState() rebuilds the occupied grid from them, so the state stays small.
+// Turn input is queued (max 2) and applied at the next grid cell. The drawn head slides along
+// its heading by the progress to the next cell (acc), smoothed through vis().
 
 import { Minigame } from './Minigame.js';
 import { text, roundRect, circle } from './util/draw.js';
@@ -32,7 +32,8 @@ export class LightCycles extends Minigame {
         twoEnded: false,
         assets: [],
         enabled: true,
-        interpolate: ['h0x', 'h0y', 'h1x', 'h1y']
+        interpolate: ['h0x', 'h0y', 'h1x', 'h1y'],
+        predict: true
     };
 
     init() {
@@ -49,11 +50,8 @@ export class LightCycles extends Minigame {
         this.crashed = [false, false];
         this.playMs = 0;
         this.acc = 0;
-        this.s = null;                  // client: latest snapshot
-        if (this.isServer) {
-            this.occ = new Uint8Array(COLS * ROWS);
-            this.newRound(0);
-        }
+        this.occ = new Uint8Array(COLS * ROWS);
+        if (this.sim) this.newRound(0);
     }
 
     newRound(at) {
@@ -76,7 +74,7 @@ export class LightCycles extends Minigame {
     }
 
     onInput(playerIndex, input) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         if (playerIndex !== 0 && playerIndex !== 1) return;
         if (!input || input.id !== 'turn' || typeof input.dir !== 'string') return;
         const nd = DIR_NAMES.indexOf(input.dir);
@@ -94,7 +92,7 @@ export class LightCycles extends Minigame {
     }
 
     step(dt) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         const t = this.elapsedMs;
         if (this.phase === 'count') {
             if (t >= this.pe) this.phase = 'play';
@@ -167,11 +165,74 @@ export class LightCycles extends Minigame {
     }
 
     applySnapshot(s) {
-        if (!s) return;
-        this.s = s;
+        // the simulation owns all state now; states arrive through setState()
+        if (!s || this.sim) return;
         if (Array.isArray(s.sc)) this.scores = s.sc.slice();
         this.round = s.r;
         this.overtime = !!s.ot;
+    }
+
+    // ---- prediction ----
+    getState() {
+        const r3 = (v) => Math.round(v * 1000) / 1000;
+        return {
+            ph: this.phase, r: this.round, pe: Math.round(this.pe), sc: this.scores.slice(),
+            ot: this.overtime ? 1 : 0, mo: this.matchOver ? 1 : 0,
+            lw: this.last ? (this.last.w === null ? -1 : this.last.w) : -2,
+            d: this.dir.slice(),
+            q: this.queue.map(x => x.slice()),
+            p: [this.pos[0].x, this.pos[0].y, this.pos[1].x, this.pos[1].y],
+            tr: this.trail.map(x => x.slice()),
+            cr: this.crashed.map(Number),
+            pm: r3(this.playMs), ac: r3(this.acc)
+        };
+    }
+
+    setState(s) {
+        if (!s) return;
+        this.phase = s.ph;
+        this.round = s.r;
+        this.pe = s.pe;
+        this.scores = s.sc.slice();
+        this.overtime = !!s.ot;
+        this.matchOver = !!s.mo;
+        this.last = s.lw === -2 ? null : { w: s.lw === -1 ? null : s.lw };
+        this.dir = s.d.slice();
+        this.queue = s.q.map(x => x.slice());
+        this.pos = [{ x: s.p[0], y: s.p[1] }, { x: s.p[2], y: s.p[3] }];
+        this.trail = s.tr.map(x => x.slice());
+        this.crashed = s.cr.map(Boolean);
+        this.playMs = s.pm;
+        this.acc = s.ac;
+        // rebuild the occupied grid from the trail corners and the heads
+        this.occ.fill(0);
+        for (const i of [0, 1]) {
+            const pts = this.trail[i].map(c => ({ x: c % COLS, y: Math.floor(c / COLS) }));
+            pts.push(this.pos[i]);
+            this.occ[pts[0].y * COLS + pts[0].x] = i + 1;
+            for (let k = 1; k < pts.length; k++) {
+                const a = pts[k - 1], b = pts[k];
+                const sx = Math.sign(b.x - a.x), sy = Math.sign(b.y - a.y);
+                let x = a.x, y = a.y;
+                while (x !== b.x || y !== b.y) {
+                    x += sx; y += sy;
+                    this.occ[y * COLS + x] = i + 1;
+                }
+            }
+        }
+    }
+
+    /** Bike head in pixels, slid along its heading by the progress to the next grid cell. */
+    headPx(i) {
+        const p = this.pos[i];
+        let f = 0;
+        if (this.phase === 'play' && !this.crashed[i]) f = Math.min(1, this.acc);
+        const d = this.dir[i];
+        return [(p.x + 0.5 + DX[d] * f) * CELL, (p.y + 0.5 + DY[d] * f) * CELL];
+    }
+
+    visualState() {
+        return { h0: this.headPx(0), h1: this.headPx(1) };
     }
 
     isFinished() {
@@ -235,15 +296,13 @@ export class LightCycles extends Minigame {
         ctx.stroke();
         ctx.globalAlpha = 1;
 
-        const s = this.s;
-        if (!s) return;
-
-        const heads = [{ x: s.h0x, y: s.h0y }, { x: s.h1x, y: s.h1y }];
+        const hp = [this.headPx(0), this.headPx(1)];
+        const heads = [0, 1].map(i => { const [x, y] = this.vis('h' + i, hp[i][0], hp[i][1]); return { x, y }; });
         ctx.lineWidth = 8;
         ctx.lineJoin = 'miter';
         ctx.lineCap = 'butt';
         for (const i of [0, 1]) {
-            const tr = s.tr && s.tr[i];
+            const tr = this.trail[i];
             if (!tr || !tr.length) continue;
             ctx.strokeStyle = pc(i);
             ctx.beginPath();
@@ -258,14 +317,15 @@ export class LightCycles extends Minigame {
 
         for (const i of [0, 1]) {
             const h = heads[i];
-            if (s.cr && s.cr[i]) {
+            if (this.crashed[i]) {
                 circle(ctx, h.x, h.y, 17, colors.accent, colors.ink, 3);
                 circle(ctx, h.x, h.y, 8, colors.card);
             } else {
                 circle(ctx, h.x, h.y, 9, pc(i), colors.ink, 3);
             }
         }
-        if (s.ph === 'count') {
+        const ph = this.phase;
+        if (ph === 'count') {
             for (const i of [0, 1]) {
                 const h = heads[i];
                 text(ctx, view, i === me ? 'YOU' : (this.playerNames[i] || ''), h.x, h.y + (i === 0 ? 34 : -34), { size: 20, color: pc(i) });
@@ -274,12 +334,13 @@ export class LightCycles extends Minigame {
 
         // banners
         let big = '', small = '', col = colors.ink;
-        if (s.ph === 'count') { big = `Round ${s.r}`; small = 'Swipe or arrow keys to turn'; }
-        else if (s.ph === 'over' || s.ph === 'done') {
-            if (s.w === null || s.w === undefined) { big = 'Draw'; small = 'Replay the round'; col = colors.muted; }
+        const w = this.last ? this.last.w : null;
+        if (ph === 'count') { big = `Round ${this.round}`; small = 'Swipe or arrow keys to turn'; }
+        else if (ph === 'over' || ph === 'done') {
+            if (w === null) { big = 'Draw'; small = 'Replay the round'; col = colors.muted; }
             else {
-                big = s.w === me ? 'You win the round' : `${this.playerNames[s.w]} wins the round`;
-                col = pc(s.w);
+                big = w === me ? 'You win the round' : `${this.playerNames[w]} wins the round`;
+                col = pc(w);
             }
         }
         if (big) {

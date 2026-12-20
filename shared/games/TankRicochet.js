@@ -4,8 +4,8 @@
 //
 // The maze is built in init() from this.rng on both sides, so the snapshot never carries it.
 // Tanks are circles that slide along wall rectangles; bullets are small circles reflected off the
-// same rectangles. Own tank is predicted lightly on the client (snapshot position + own stick
-// extrapolated over the interpolation delay); everything else comes from the snapshot.
+// same rectangles. Predicted (meta.predict): every client runs this same simulation and is
+// corrected by getState() from the server.
 
 import { Minigame } from './Minigame.js';
 import { text, roundRect, circle } from './util/draw.js';
@@ -20,10 +20,10 @@ const SPAWN_D = TANK_R + BULLET_R + 3;              // bullet appears this far i
 const COOLDOWN_MS = 250;
 const WINS_NEEDED = 2;
 const COUNT_MS = 1500, OVER_MS = 1500, ROUND_CAP_MS = 60000;
-const PREDICT_S = 0.1;                              // the client shows others ~100 ms in the past
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const r1 = (v) => Math.round(v * 10) / 10;
+const r3 = (v) => Math.round(v * 1000) / 1000;
 
 /** Push a circle out of every overlapping rect (up to a few passes so corners settle). */
 function pushOut(p, r, rects) {
@@ -82,7 +82,8 @@ export class TankRicochet extends Minigame {
         twoEnded: false,
         assets: [],
         enabled: true,
-        interpolate: ['x0', 'y0', 'x1', 'y1']
+        interpolate: ['x0', 'y0', 'x1', 'y1'],
+        predict: true
     };
 
     init() {
@@ -103,11 +104,9 @@ export class TankRicochet extends Minigame {
         this.nextFire = [0, 0];
         this.bullets = [];
         this.playMs = 0;
-        this.s = null;                  // client: latest snapshot
-        this.myStick = { x: 0, y: 0 };  // client: own predicted input
-        this.myAim = null;
-        this.pp = null;                 // client: predicted own position
-        if (this.isServer) this.newRound(0);
+        this.bid = 0;                   // next bullet id
+        this.s = null;                  // latest snapshot (unused when predicting)
+        if (this.sim) this.newRound(0);
     }
 
     cellCentre(c, r) { return { x: (c + 0.5) * CW, y: (r + 0.5) * CH }; }
@@ -224,12 +223,6 @@ export class TankRicochet extends Minigame {
         if (playerIndex !== 0 && playerIndex !== 1) return;
         if (!input || typeof input !== 'object') return;
         const fin = (v) => typeof v === 'number' && Number.isFinite(v);
-        if (!this.isServer) {                                   // client prediction of own input
-            if (input.id === 'move' && fin(input.x) && fin(input.y)) this.myStick = { x: clamp(input.x, -1, 1), y: clamp(input.y, -1, 1) };
-            else if (input.id === 'aimMouse' && fin(input.x) && fin(input.y)) this.myAim = { mode: 'ptr', x: input.x, y: input.y };
-            else if (input.id === 'aim' && fin(input.x) && fin(input.y) && Math.hypot(input.x, input.y) > 0.2) this.myAim = { mode: 'stick', a: Math.atan2(input.y, input.x) };
-            return;
-        }
         switch (input.id) {
             case 'move': {
                 if (!fin(input.x) || !fin(input.y)) return;
@@ -278,13 +271,13 @@ export class TankRicochet extends Minigame {
         const ca = Math.cos(a), sa = Math.sin(a);
         const sx = tk.x + ca * SPAWN_D, sy = tk.y + sa * SPAWN_D;
         if (this.overlapsWall(sx, sy, BULLET_R) || this.overlapsWall(tk.x + ca * TANK_R, tk.y + sa * TANK_R, BULLET_R)) return;   // muzzle is in a wall
-        this.bullets.push({ x: sx, y: sy, vx: ca * BULLET_SPEED, vy: sa * BULLET_SPEED, o: i, n: 0, life: BULLET_LIFE_MS });
+        this.bullets.push({ id: this.bid++, x: sx, y: sy, vx: ca * BULLET_SPEED, vy: sa * BULLET_SPEED, o: i, n: 0, life: BULLET_LIFE_MS });
         this.nextFire[i] = t + COOLDOWN_MS;
     }
 
     // ---- simulation ----
     step(dt) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         const t = this.elapsedMs;
         if (this.phase === 'count') {
             if (t >= this.pe) this.phase = 'play';
@@ -353,6 +346,43 @@ export class TankRicochet extends Minigame {
         else if (hit[0]) this.endRound(1);
         else if (hit[1]) this.endRound(0);
         else if (this.playMs >= ROUND_CAP_MS) this.endRound(null);
+    }
+
+    // ---- prediction ----
+    getState() {
+        return {
+            ph: this.phase, r: this.round, pe: r3(this.pe), pm: r3(this.playMs),
+            sc: this.scores.slice(), ot: this.overtime ? 1 : 0, mo: this.matchOver ? 1 : 0,
+            ls: this.last ? [this.last.w] : null, bid: this.bid,
+            tk: this.tanks.map(t => [r3(t.x), r3(t.y)]),
+            aa: this.aimA.map(r3), am: this.aimMode.slice(),
+            pt: this.ptr.map(p => [r3(p.x), r3(p.y)]),
+            ar: this.armed.map(v => (v ? 1 : 0)),
+            st: this.stick.map(v => [r3(v.x), r3(v.y)]),
+            nf: this.nextFire.map(r3),
+            b: this.bullets.map(b => [b.id, r3(b.x), r3(b.y), r3(b.vx), r3(b.vy), b.o, b.n, r3(b.life)])
+        };
+    }
+
+    setState(s) {
+        if (!s) return;
+        this.phase = s.ph; this.round = s.r; this.pe = s.pe; this.playMs = s.pm;
+        this.scores = s.sc.slice(); this.overtime = !!s.ot; this.matchOver = !!s.mo;
+        this.last = s.ls ? { w: s.ls[0], loser: s.ls[0] === null ? null : 1 - s.ls[0] } : null;
+        this.bid = s.bid;
+        this.tanks = s.tk.map(t => ({ x: t[0], y: t[1] }));
+        this.aimA = s.aa.slice(); this.aimMode = s.am.slice();
+        this.ptr = s.pt.map(p => ({ x: p[0], y: p[1] }));
+        this.armed = s.ar.map(v => !!v);
+        this.stick = s.st.map(v => ({ x: v[0], y: v[1] }));
+        this.nextFire = s.nf.slice();
+        this.bullets = s.b.map(b => ({ id: b[0], x: b[1], y: b[2], vx: b[3], vy: b[4], o: b[5], n: b[6], life: b[7] }));
+    }
+
+    visualState() {
+        const v = { t0: [this.tanks[0].x, this.tanks[0].y], t1: [this.tanks[1].x, this.tanks[1].y] };
+        for (const b of this.bullets) v['b' + b.id] = [b.x, b.y];
+        return v;
     }
 
     // ---- sync ----
@@ -457,43 +487,32 @@ export class TankRicochet extends Minigame {
         ctx.strokeStyle = colors.ink; ctx.lineWidth = 8;
         ctx.strokeRect(0, 0, W, H);
 
-        const s = this.s;
-        if (!s) return;
-        const pos = [{ x: s.x0, y: s.y0 }, { x: s.x1, y: s.y1 }];
-        const aim = [s.a0, s.a1];
-
-        // own tank: server position plus our own stick over the interpolation delay, eased
-        if (s.ph === 'play') {
-            const st = this.myStick;
-            const target = { x: pos[me].x + st.x * TANK_SPEED * PREDICT_S, y: pos[me].y + st.y * TANK_SPEED * PREDICT_S };
-            pushOut(target, TANK_R, this.rects);
-            if (!this.pp || Math.hypot(this.pp.x - target.x, this.pp.y - target.y) > 60) this.pp = target;
-            else { this.pp.x += (target.x - this.pp.x) * 0.4; this.pp.y += (target.y - this.pp.y) * 0.4; }
-            pos[me] = { x: this.pp.x, y: this.pp.y };
-        } else this.pp = null;
-        if (this.myAim && s.ph === 'play') {
-            aim[me] = this.myAim.mode === 'ptr' ? Math.atan2(this.myAim.y - pos[me].y, this.myAim.x - pos[me].x) : this.myAim.a;
-        }
+        const ph = this.phase;
+        const pos = [this.vis('t0', this.tanks[0].x, this.tanks[0].y), this.vis('t1', this.tanks[1].x, this.tanks[1].y)];
+        const lw = this.last ? this.last.w : null;
 
         for (const i of [0, 1]) {
             const p = pos[i];
-            const lost = (s.ph === 'over' || s.ph === 'done') && s.w !== null && s.w !== undefined && s.w !== i;
-            const a = aim[i] || 0;
+            const lost = (ph === 'over' || ph === 'done') && lw !== null && lw !== i;
+            const a = this.aimA[i] || 0;
             ctx.strokeStyle = colors.ink; ctx.lineWidth = 7; ctx.lineCap = 'round';
-            ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + Math.cos(a) * 25, p.y + Math.sin(a) * 25); ctx.stroke();
-            circle(ctx, p.x, p.y, TANK_R, lost ? colors.accent : pc(i), colors.ink, 3);
-            circle(ctx, p.x, p.y, 4.5, colors.card);
+            ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(p[0] + Math.cos(a) * 25, p[1] + Math.sin(a) * 25); ctx.stroke();
+            circle(ctx, p[0], p[1], TANK_R, lost ? colors.accent : pc(i), colors.ink, 3);
+            circle(ctx, p[0], p[1], 4.5, colors.card);
         }
-        for (const b of s.b || []) circle(ctx, b[0], b[1], BULLET_R + 0.5, pc(b[2]), colors.ink, 2);
+        for (const b of this.bullets) {
+            const [bx, by] = this.vis('b' + b.id, b.x, b.y);
+            circle(ctx, bx, by, BULLET_R + 0.5, pc(b.o), colors.ink, 2);
+        }
         ctx.lineCap = 'butt';
 
         let big = '', small = '', col = colors.ink;
-        if (s.ph === 'count') {
-            big = `Round ${s.r}`; small = 'Bullets bounce, even into you';
-            for (const i of [0, 1]) text(ctx, view, i === me ? 'YOU' : (this.playerNames[i] || ''), pos[i].x, pos[i].y + (i === 0 ? 34 : -34), { size: 20, color: pc(i) });
-        } else if (s.ph === 'over' || s.ph === 'done') {
-            if (s.w === null || s.w === undefined) { big = 'Draw'; small = 'Replay the round'; col = colors.muted; }
-            else { big = s.w === me ? 'You win the round' : `${this.playerNames[s.w]} wins the round`; col = pc(s.w); }
+        if (ph === 'count') {
+            big = `Round ${this.round}`; small = 'Bullets bounce, even into you';
+            for (const i of [0, 1]) text(ctx, view, i === me ? 'YOU' : (this.playerNames[i] || ''), pos[i][0], pos[i][1] + (i === 0 ? 34 : -34), { size: 20, color: pc(i) });
+        } else if (ph === 'over' || ph === 'done') {
+            if (lw === null) { big = 'Draw'; small = 'Replay the round'; col = colors.muted; }
+            else { big = lw === me ? 'You win the round' : `${this.playerNames[lw]} wins the round`; col = pc(lw); }
         }
         if (big) {
             roundRect(ctx, 40, H / 2 - 70, W - 80, small ? 140 : 100, 22, colors.card, colors.ink, 3);

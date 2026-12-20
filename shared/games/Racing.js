@@ -52,7 +52,8 @@ export class Racing extends Minigame {
         twoEnded: false,
         assets: [],
         enabled: true,
-        interpolate: ['x0', 'y0', 'v0', 'x1', 'y1', 'v1']
+        interpolate: ['x0', 'y0', 'v0', 'x1', 'y1', 'v1'],
+        predict: true
     };
 
     static pickExtra(rng) {
@@ -72,11 +73,6 @@ export class Racing extends Minigame {
         this.near = [0, 0];
         this.winner = null;
         this.sp = [0, 0];                       // forward speeds (for snapshot)
-        // client-only
-        this.pred = null;                       // own predicted car
-        this.dispH = [T.heading, T.heading];
-        this.lastRenderT = null;
-        this.snap = null;
         for (let i = 0; i < 2; i++) this.updateNear(i);
     }
 
@@ -132,16 +128,13 @@ export class Racing extends Minigame {
         const id = input.id;
         if (id !== 'left' && id !== 'right' && id !== 'gas' && id !== 'brake') return;
         const down = input.down === true;
-        if (!this.isServer) {
-            if (playerIndex === this.playerIndex) this.inp[playerIndex][id] = down;
-            return;
-        }
+        if (!this.sim) return;
         if (playerIndex !== 0 && playerIndex !== 1) return;
         this.inp[playerIndex][id] = down;
     }
 
     step(dtMs) {
-        if (!this.isServer || this.winner !== null) return;
+        if (!this.sim || this.winner !== null) return;
         const dt = Math.min(0.05, dtMs / 1000);
         const T = this.track;
         const prev = this.cars.map(c => ({ x: c.x, y: c.y }));
@@ -228,65 +221,62 @@ export class Racing extends Minigame {
     }
 
     // ---------------------------------------------------------------- client
+    getState() {
+        const r3 = (v) => Math.round(v * 1000) / 1000;
+        const bits = (q) => (q.left ? 1 : 0) | (q.right ? 2 : 0) | (q.gas ? 4 : 0) | (q.brake ? 8 : 0);
+        return {
+            c: this.cars.map(c => [r2(c.x), r2(c.y), r3(c.h), r2(c.vx), r2(c.vy)]),
+            sp: this.sp.map(v => r2(v)),
+            i: this.inp.map(bits),
+            l: this.lap.slice(), n: this.next.slice(), pa: this.passed.slice(), nr: this.near.slice(),
+            w: this.winner === null ? -1 : this.winner
+        };
+    }
+
+    setState(s) {
+        if (!s || !Array.isArray(s.c) || !this.track) return;
+        for (let i = 0; i < 2; i++) {
+            const c = this.cars[i], q = s.c[i];
+            c.x = q[0]; c.y = q[1]; c.h = q[2]; c.vx = q[3]; c.vy = q[4];
+            this.sp[i] = s.sp[i];
+            const b = s.i[i];
+            this.inp[i] = { left: !!(b & 1), right: !!(b & 2), gas: !!(b & 4), brake: !!(b & 8) };
+            this.lap[i] = s.l[i]; this.next[i] = s.n[i]; this.passed[i] = s.pa[i]; this.near[i] = s.nr[i];
+        }
+        this.winner = s.w >= 0 ? s.w : null;
+        for (let i = 0; i < 2; i++) this.prog[i] = this.progressOf(i);
+        this.scores = [this.lap[0], this.lap[1]];
+    }
+
+    visualState() {
+        return { c0: [this.cars[0].x, this.cars[0].y, this.cars[0].h], c1: [this.cars[1].x, this.cars[1].y, this.cars[1].h] };
+    }
+
     applySnapshot(s) {
+        if (this.sim) return;
         if (!s || typeof s.x0 !== 'number') return;
-        this.snap = s;
         this.cars[0].x = s.x0; this.cars[0].y = s.y0; this.cars[1].x = s.x1; this.cars[1].y = s.y1;
         this.cars[0].h = s.h0; this.cars[1].h = s.h1;
         this.sp[0] = s.v0; this.sp[1] = s.v1;
         this.lap = s.l.slice(); this.prog = s.p.slice();
         this.winner = s.w >= 0 ? s.w : null;
         this.scores = [this.lap[0], this.lap[1]];
-        for (let i = 0; i < 2; i++) this.dispH[i] = this.dispH[i] + wrap(s['h' + i] - this.dispH[i]) * 0.45;
-    }
-
-    updatePrediction(view) {
-        const me = view.playerIndex;
-        const s = this.snap;
-        if (!s) return;
-        const sx = [s.x0, s.x1][me], sy = [s.y0, s.y1][me], sh = [s.h0, s.h1][me], sv = [s.v0, s.v1][me];
-        // server position, pushed forward by the ~100 ms the snapshot is in the past
-        const ex = sx + Math.cos(sh) * sv * 0.12, ey = sy + Math.sin(sh) * sv * 0.12;
-        if (!this.pred) this.pred = { x: ex, y: ey, h: sh, vx: Math.cos(sh) * sv, vy: Math.sin(sh) * sv };
-        const P = this.pred;
-        const t = view.now;
-        let dt = this.lastRenderT === null ? 0 : (t - this.lastRenderT) / 1000;
-        this.lastRenderT = t;
-        dt = clamp(dt, 0, 0.1);
-        const running = this.elapsedMs > 0 && this.winner === null;
-        if (running) {
-            let left = dt;
-            while (left > 1e-6) {
-                const h = Math.min(left, 1 / 60);
-                left -= h;
-                const onTrack = this.nearest(P.x, P.y, this.near[me]);
-                this.near[me] = onTrack.i;
-                this.stepCar(P, this.inp[me], h, onTrack.d <= this.track.width / 2);
-            }
-        }
-        const err = Math.hypot(ex - P.x, ey - P.y);
-        if (err > 160) { P.x = ex; P.y = ey; P.h = sh; P.vx = Math.cos(sh) * sv; P.vy = Math.sin(sh) * sv; }
-        else {
-            const k = clamp(dt * 5, 0, 1);
-            P.x += (ex - P.x) * k; P.y += (ey - P.y) * k;
-            P.h = wrap(P.h + wrap(sh - P.h) * k);
-            P.vx += (Math.cos(sh) * sv - P.vx) * k; P.vy += (Math.sin(sh) * sv - P.vy) * k;
-        }
     }
 
     render(ctx, view) {
         const { width: W, height: H, colors: C } = view;
         const me = view.playerIndex ?? 0, other = 1 - me;
         const T = this.track;
-        if (!T || !this.snap) {
+        if (!T) {
             ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
             text(ctx, view, 'Get ready…', W / 2, H / 2, { size: 40, color: C.muted });
             return;
         }
-        this.updatePrediction(view);
-        const P = this.pred;
-        const myC = { x: P.x, y: P.y, h: P.h };
-        const oth = { x: this.cars[other].x, y: this.cars[other].y, h: this.dispH[other] };
+        const mv = this.vis('c' + me, this.cars[me].x, this.cars[me].y, this.cars[me].h);
+        const ov = this.vis('c' + other, this.cars[other].x, this.cars[other].y, this.cars[other].h);
+        const myC = { x: mv[0], y: mv[1], h: mv[2] };
+        const oth = { x: ov[0], y: ov[1], h: ov[2] };
+        const P = { x: myC.x, y: myC.y, vx: this.cars[me].vx, vy: this.cars[me].vy };
 
         ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, H);
 
@@ -337,7 +327,7 @@ export class Racing extends Minigame {
         roundRect(ctx, 12, 12, 150, 92, 18, C.card, C.ink, 2);
         text(ctx, view, `Lap ${lapNow}/${LAPS}`, 87, 40, { size: 26, color: C.ink });
         text(ctx, view, `P${pos}`, 87, 78, { size: 38, weight: 900, color: pos === 1 ? C.p1 : C.muted });
-        this.drawMinimap(ctx, view, P, me, other);
+        this.drawMinimap(ctx, view, P, me, other, oth);
         const spd = Math.round(Math.hypot(P.vx, P.vy) / 4);
         text(ctx, view, `${spd} km/h`, W / 2, H - 20, { size: 22, weight: 800, color: C.muted });
         if (this.winner !== null) {
@@ -361,7 +351,7 @@ export class Racing extends Minigame {
         ctx.restore();
     }
 
-    drawMinimap(ctx, view, P, me, other) {
+    drawMinimap(ctx, view, P, me, other, o) {
         const { width: W, colors: C } = view;
         const T = this.track, B = T.bounds;
         const box = 150, pad = 12, bx = W - box - 12, by = 12;
@@ -374,7 +364,6 @@ export class Racing extends Minigame {
         ctx.strokeStyle = C.muted; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.stroke();
         const g0 = T.gates[0];
         circle(ctx, ox + g0.x * sc, oy + g0.y * sc, 3, C.ink);
-        const o = this.cars[other];
         circle(ctx, ox + o.x * sc, oy + o.y * sc, 5, other === 0 ? C.p1 : C.p2, C.ink, 1.5);
         circle(ctx, ox + P.x * sc, oy + P.y * sc, 6.5, me === 0 ? C.p1 : C.p2, C.ink, 2);
     }

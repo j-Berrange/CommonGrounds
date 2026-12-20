@@ -53,11 +53,13 @@ export class PingPong extends Minigame {
         twoEnded: true,
         assets: [],
         enabled: true,
-        interpolate: ['ball', 'pads']
+        interpolate: ['ball', 'pads'],
+        predict: true
     };
 
     init() {
-        this.firstServer = this.isServer ? (this.rng() < 0.5 ? 0 : 1) : 0;
+        // same seed on both sides -> same first server; also restored by setState
+        this.firstServer = this.rng() < 0.5 ? 0 : 1;
         this.server = this.firstServer;
         this.overtime = false;
         this.state = 'serve';            // serve | rally | point
@@ -70,12 +72,15 @@ export class PingPong extends Minigame {
         ];
         this.targets = [{ x: HOME[0].x, y: HOME[0].y }, { x: HOME[1].x, y: HOME[1].y }];
         this.lastHitter = -1;
-        // client-only
-        this.local = null;
-        this.myPos = null;
-        this._rn = null;
-        if (this.isServer) this.setupServe(0);
+        this.hitCount = 0;
+        if (this.sim) this.setupServe(0);
         else this.setBallToServe();
+    }
+
+    /** Deterministic 0..1 value from the game state (the rng would drift between client and server). */
+    pseudo() {
+        const v = Math.sin(this.hitCount * 12.9898 + this.scores[0] * 78.233 + this.scores[1] * 37.719 + (Number(this.seed) || 0) * 0.001) * 43758.5453;
+        return v - Math.floor(v);
     }
 
     setBallToServe() {
@@ -99,13 +104,12 @@ export class PingPong extends Minigame {
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         const z = ZONES[playerIndex];
         const c = { x: clamp(x, z.x0, z.x1), y: clamp(y, z.y0, z.y1) };
-        if (this.isServer) this.targets[playerIndex] = c;
-        else if (playerIndex === this.playerIndex) this.local = c;
+        if (this.sim) this.targets[playerIndex] = c;
     }
 
-    // ---------------------------------------------------------------- server simulation
+    // ---------------------------------------------------------------- simulation (server and predicting client)
     step(dtMs) {
-        if (!this.isServer) return;
+        if (!this.sim) return;
         const dt = dtMs / 1000;
         // paddles follow their targets (smooth, speed capped), velocity measured from real movement
         for (let p = 0; p < 2; p++) {
@@ -163,7 +167,7 @@ export class PingPong extends Minigame {
             vx = clamp((b.x - pad.x) * 4 + pad.vx * 0.12, -300, 300);
             spin = clamp(pad.vx / 900, -1.2, 1.2);
         } else {
-            fwd = 350; vx = this.rng.range(-120, 120); spin = 0;
+            fwd = 350; vx = (this.pseudo() * 2 - 1) * 120; spin = 0;
         }
         const d = clamp(0.25 + fwd / 2400, 0.2, 1.3);
         const yLand = NET_Y + dirY * d * HALF;
@@ -176,7 +180,7 @@ export class PingPong extends Minigame {
         b.ax = spin * SPIN_ACC;
         b.bounces = 0;
         this.lastHitter = p;
-        this.hitCount = (this.hitCount || 0) + 1;
+        this.hitCount += 1;
         this.state = 'rally';
     }
 
@@ -228,6 +232,50 @@ export class PingPong extends Minigame {
             msg: this.state === 'point' ? this.msg : null,
             ot: this.overtime ? 1 : 0
         };
+    }
+
+    // ---------------------------------------------------------------- prediction
+    getState() {
+        const b = this.ball;
+        return {
+            b: [r1(b.x), r1(b.y), r1(b.z), r1(b.vx), r1(b.vy), r1(b.vz), r1(b.ax), b.bounces],
+            p: this.pads.map(p => [r1(p.x), r1(p.y), r1(p.vx), r1(p.vy)]),
+            tg: this.targets.map(t => [r1(t.x), r1(t.y)]),
+            sc: this.scores.slice(),
+            fs: this.firstServer,
+            srv: this.server,
+            st: this.state,
+            until: Math.round(this.untilMs),
+            msg: this.msg ? { w: this.msg.w, why: this.msg.why } : null,
+            lh: this.lastHitter,
+            hc: this.hitCount,
+            ot: this.overtime ? 1 : 0
+        };
+    }
+
+    setState(s) {
+        if (!s || !Array.isArray(s.b)) return;
+        const b = this.ball;
+        [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.ax, b.bounces] = s.b;
+        for (let p = 0; p < 2; p++) {
+            const a = s.p[p];
+            this.pads[p] = { x: a[0], y: a[1], vx: a[2], vy: a[3] };
+            this.targets[p] = { x: s.tg[p][0], y: s.tg[p][1] };
+        }
+        this.scores = s.sc.slice();
+        this.firstServer = s.fs;
+        this.server = s.srv;
+        this.state = s.st;
+        this.untilMs = s.until;
+        this.msg = s.msg ? { w: s.msg.w, why: s.msg.why } : null;
+        this.lastHitter = s.lh;
+        this.hitCount = s.hc;
+        this.overtime = !!s.ot;
+    }
+
+    visualState() {
+        const b = this.ball, p = this.pads;
+        return { ball: [b.x, b.y], p0: [p[0].x, p[0].y], p1: [p[1].x, p[1].y] };
     }
 
     // ---------------------------------------------------------------- client
@@ -303,23 +351,7 @@ export class PingPong extends Minigame {
     render(ctx, view) {
         const { colors } = view;
         const me = view.playerIndex ?? 0, other = 1 - me;
-        const now = view.now ?? 0;
         const up = view.flipped ? 1 : -1;     // screen-up in canonical coordinates
-
-        // own paddle: predicted from the local pointer with the same follow law as the server
-        const dtS = this._rn == null ? 0 : clamp((now - this._rn) / 1000, 0, 0.05);
-        this._rn = now;
-        const srv = this.pads[me];
-        if (!this.myPos) this.myPos = { x: srv.x, y: srv.y };
-        if (this.local) {
-            const dx = this.local.x - this.myPos.x, dy = this.local.y - this.myPos.y, d = Math.hypot(dx, dy);
-            const move = Math.min(d, Math.min(PADDLE_MAX, d * PADDLE_GAIN) * dtS);
-            if (d > 1e-6) { this.myPos.x += dx / d * move; this.myPos.y += dy / d * move; }
-        }
-        if (!this.local || Math.hypot(this.myPos.x - srv.x, this.myPos.y - srv.y) > 220) {
-            this.myPos.x += (srv.x - this.myPos.x) * 0.2;
-            this.myPos.y += (srv.y - this.myPos.y) * 0.2;
-        }
 
         ctx.fillStyle = colors.bg;
         ctx.fillRect(0, 0, W, H);
@@ -345,22 +377,24 @@ export class PingPong extends Minigame {
         circle(ctx, TX1 + 22, NET_Y, 7, colors.ink);
 
         // paddles
-        const drawPad = (pos, col) => {
-            circle(ctx, pos.x, pos.y, PADDLE_R, col, colors.ink, 4);
-            circle(ctx, pos.x, pos.y, PADDLE_R * 0.4, null, colors.ink, 3);
+        const drawPad = (p, col) => {
+            const [x, y] = this.vis('p' + p, this.pads[p].x, this.pads[p].y);
+            circle(ctx, x, y, PADDLE_R, col, colors.ink, 4);
+            circle(ctx, x, y, PADDLE_R * 0.4, null, colors.ink, 3);
         };
-        drawPad(this.pads[other], other === 0 ? colors.p1 : colors.p2);
-        drawPad(this.myPos, me === 0 ? colors.p1 : colors.p2);
+        drawPad(other, other === 0 ? colors.p1 : colors.p2);
+        drawPad(me, me === 0 ? colors.p1 : colors.p2);
 
         // ball: shadow on the table, ball lifted by its height
         const b = this.ball;
+        const [bx, by] = this.vis('ball', b.x, b.y);
         const z = Math.max(0, b.z);
         ctx.save();
         ctx.globalAlpha = 0.25;
-        circle(ctx, b.x, b.y, BALL_R * 0.95, colors.ink);
+        circle(ctx, bx, by, BALL_R * 0.95, colors.ink);
         ctx.restore();
         const rr = BALL_R * (1 + z / 260);
-        circle(ctx, b.x, b.y + up * z * 0.55, rr, colors.accent, colors.ink, 3);
+        circle(ctx, bx, by + up * z * 0.55, rr, colors.accent, colors.ink, 3);
 
         // banners
         let big = '', small = '', col = colors.ink;
