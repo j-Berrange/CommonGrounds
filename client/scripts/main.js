@@ -13,6 +13,7 @@ import { LobbyModal } from './ui/lobbyModal.js';
 import { StealPopup } from './ui/stealPopup.js';
 import { QuestionView } from './ui/questionView.js';
 import { DuelScreen, loadRegistry, primeAudio } from './duel/duelScreen.js';
+import { setBusy, showLoading } from './ui/busy.js';
 
 // ---------------------------------------------------------------------------------------
 // elements (NetworkSync pattern: $ throws on a missing id)
@@ -30,7 +31,7 @@ const doc = {
     slotA: $('slot-a'), slotB: $('slot-b'), slotC: $('slot-c'), slotD: $('slot-d'),
     acceptButton: $('accept-button'),
     banner: $('question-banner'), bannerRole: $('qb-role'), bannerSub: $('qb-sub'),
-    deck: $('deck'), deckHold: $('deck-hold'), deckLabel: $('deck-label'),
+    deck: $('deck'), deckLabel: $('deck-label'), optionsButton: $('options-button'), optionsLevel: $('options-level'),
     levelPicker: $('level-picker'), levelRows: $('level-rows'),
     duel: $('duel'),
     cardLayer: $('card-layer'),
@@ -75,7 +76,7 @@ const state = {
 const table = new CardTable({
     layer: doc.cardLayer,
     slots: { a: doc.slotA, b: doc.slotB, c: doc.slotC, d: doc.slotD },
-    deck: doc.deck, template: doc.cardTemplate, intro: doc.intro, holdBar: doc.deckHold
+    deck: doc.deck, template: doc.cardTemplate, intro: doc.intro
 });
 const qv = new QuestionView({ banner: doc.banner, role: doc.bannerRole, sub: doc.bannerSub, button: doc.acceptButton });
 const panel = new PacksPanel({
@@ -100,9 +101,11 @@ const steal = new StealPopup({
     duelButton: doc.duelButton, nahButton: doc.nahButton,
     waitWrap: doc.waitingPopup, waitText: doc.waitingText, waitCard: doc.waitingCard,
     miniTemplate: doc.miniCardTemplate,
-    onAnswer: (duel) => conn.send(messageType.stealAnswer, { duel })
+    onAnswer: (wantsDuel) => answerSteal(wantsDuel)
 });
 const duel = new DuelScreen({ root: doc.duel, conn });
+// debug duels (/?duel=<id>) expose the duel screen for testing from the console
+if (new URLSearchParams(location.search).has('duel')) window.__duel = duel;
 
 // ---------------------------------------------------------------------------------------
 // helpers
@@ -133,7 +136,17 @@ function setLevel(n, { quiet = false } = {}) {
     document.documentElement.style.setProperty('--accent', levelColor(n));
     updateDeckLabel();
     if (state.levelPickerOpen) renderLevelRows();
-    if (!quiet) doc.deck.setAttribute('aria-label', `Deck, level ${n}. Tap to pull a card, hold to choose the level.`);
+    doc.optionsLevel.textContent = String(n);
+    if (!quiet) doc.deck.setAttribute('aria-label', `Deck, level ${n}. Tap to pull a card.`);
+}
+
+/** Header buttons: nothing during a duel; Packs only outside a running online game (the lobby is fine). */
+function refreshTopButtons() {
+    const gameRunning = inRoom() && state.room.phase !== 'lobby';
+    doc.lobbyButton.disabled = !!state.inDuel;
+    doc.packsButton.disabled = !!state.inDuel || gameRunning;
+    doc.optionsButton.disabled = !!state.inDuel;
+    if (doc.packsButton.disabled && panel.isOpen) panel.close();
 }
 
 function updateDeckLabel() {
@@ -249,7 +262,11 @@ function pull() {
     if (!canPull()) return;
     if (inRoom()) {
         state.pullPending = true;
+        const answer = conn.waitFor([messageType.cardPulled, messageType.error, messageType.roomState]);
         conn.send(messageType.pull, { level: state.level });
+        doc.deck.classList.add('is-busy');          // spinner shows only if the answer takes a moment (CSS delay)
+        answer.catch((err) => { state.pullPending = false; toast(err.message, 'error'); })
+            .finally(() => doc.deck.classList.remove('is-busy'));
         return;
     }
     const res = state.deck.pull(state.level);
@@ -269,12 +286,26 @@ function onActionButton() {
     const held = table.held();
     if (!held) return;
     if (inRoom()) {
+        if (doc.acceptButton.classList.contains('is-busy')) return;
+        const done = setBusy(doc.acceptButton, 'Accepting…');
+        const answer = conn.waitFor([messageType.stealOffer, messageType.offerSent, messageType.questionOpen, messageType.roomState, messageType.error]);
         conn.send(messageType.accept, { cardId: held.id });
+        answer.catch((err) => toast(err.message, 'error')).finally(() => { done({ restoreText: false }); refreshAction(); });
         return;
     }
     state.question = { card: held, single: true, closedByMe: false };
     refreshAction();
     refreshDeck();
+}
+
+/** STEAL? answer: spinner on the pressed button until the duel or the question starts. */
+function answerSteal(wantsDuel) {
+    const btn = wantsDuel ? doc.duelButton : doc.nahButton;
+    const done = setBusy(btn, wantsDuel ? 'Starting…' : 'Sending…');
+    const answer = conn.waitFor([messageType.duelIntro, messageType.questionOpen, messageType.roomState, messageType.error]);
+    conn.send(messageType.stealAnswer, { duel: wantsDuel });
+    answer.then(({ type }) => { done(); if (type === messageType.error) steal.reopen(); })
+        .catch((err) => { done(); toast(err.message, 'error'); steal.reopen(); });
 }
 
 function closeQuestion() {
@@ -318,14 +349,18 @@ function renderLevelRows() {
     }
 }
 
+// what the level picker covers: the cards, the history row and the stage ("Pull first card", banner, button)
+const tableBehindPicker = () => [doc.cardLayer, doc.table.querySelector('.history'), doc.table.querySelector('.stage')];
+
 function openLevelPicker() {
     if (state.levelPickerOpen || state.inDuel) return;
     state.levelPickerOpen = true;
     renderLevelRows();
     doc.levelPicker.hidden = false;
+    doc.optionsButton.setAttribute('aria-expanded', 'true');
     flow([[
         { el: doc.levelPicker, keyframes: [{ opacity: 0, transform: 'translateY(28px)' }, { opacity: 1, transform: 'none' }], duration: 340, easing: EASE.out },
-        { el: doc.cardLayer, keyframes: [{ opacity: 0 }], duration: 220, easing: EASE.in }
+        ...tableBehindPicker().map(el => ({ el, keyframes: [{ opacity: 0 }], duration: 220, easing: EASE.in }))
     ]]);
     const current = doc.levelRows.children[state.level - 1];
     if (current) current.focus({ preventScroll: true });
@@ -334,10 +369,13 @@ function openLevelPicker() {
 function closeLevelPicker() {
     if (!state.levelPickerOpen) return;
     state.levelPickerOpen = false;
-    flow([[
-        { el: doc.levelPicker, keyframes: [{ opacity: 0, transform: 'translateY(40px)' }], duration: 340, easing: EASE.in },
-        { el: doc.cardLayer, keyframes: [{ opacity: 1 }], duration: 340, easing: EASE.out, offset: 120 }
-    ]]).then(() => { if (!state.levelPickerOpen) doc.levelPicker.hidden = true; });
+    doc.optionsButton.setAttribute('aria-expanded', 'false');
+    // in sequence, no overlap: the picker leaves completely, then the table fades back in
+    flow([
+        { el: doc.levelPicker, keyframes: [{ opacity: 0, transform: 'translateY(40px)' }], duration: 340, easing: EASE.in,
+          onEnd: () => { if (!state.levelPickerOpen) doc.levelPicker.hidden = true; } },
+        tableBehindPicker().map(el => ({ el, keyframes: [{ opacity: 1 }], duration: 340, easing: EASE.out }))
+    ], 0);
     doc.deck.focus({ preventScroll: true });
 }
 
@@ -364,7 +402,7 @@ async function goSingle({ refetch = false } = {}) {
     initSingleDeck();
     resetTable();
     renderPanel();
-    doc.packsButton.disabled = doc.lobbyButton.disabled = false;
+    refreshTopButtons();
 }
 
 function connectedName() {
@@ -390,15 +428,17 @@ async function ensureConnected(name) {
 async function createRoom() {
     const name = connectedName();
     if (!name) return;
-    doc.createButton.disabled = true;
+    const done = setBusy(doc.createButton, 'Creating room…');
     try {
         await ensureConnected(name);
+        const answer = conn.waitFor([messageType.roomState, messageType.error]);
         conn.send(messageType.createRoom, { packIds: [...state.active] });
+        await answer;
     } catch (err) {
         toast(err.message || 'Cannot reach the server.', 'error');
         conn.wanted = false;
     } finally {
-        doc.createButton.disabled = false;
+        done();
     }
 }
 
@@ -412,14 +452,16 @@ async function joinRoom() {
         return;
     }
     doc.codeInput.classList.remove('invalid');
-    doc.joinButton.disabled = true;
+    const done = setBusy(doc.joinButton, 'Joining…');
     try {
         await ensureConnected(name);
+        const answer = conn.waitFor([messageType.roomState, messageType.error]);
         conn.send(messageType.joinRoom, { code });
+        await answer;
     } catch (err) {
         toast(err.message || 'Cannot reach the server.', 'error');
     } finally {
-        doc.joinButton.disabled = false;
+        done();
     }
 }
 
@@ -441,6 +483,7 @@ conn.on(messageType.roomState, (s) => {
         if (fresh || (prev && prev.phase !== 'lobby')) resetTable();
         if (!s.isDebug) modal.open('room');
         refreshDeck();
+        refreshTopButtons();
         return;
     }
 
@@ -449,6 +492,7 @@ conn.on(messageType.roomState, (s) => {
     loadRegistry().catch(() => { });   // prefetch the minigames
     if (prev && prev.phase === 'lobby' && s.phase === 'searching') {
         resetTable();
+        refreshTopButtons();
         return;
     }
     const q = s.question;
@@ -471,14 +515,14 @@ conn.on(messageType.roomState, (s) => {
     if (s.duel && s.duel.intro) {
         state.inDuel = true;
         doc.cardLayer.classList.add('hidden');
-        doc.packsButton.disabled = doc.lobbyButton.disabled = true;
+        refreshTopButtons();
         duel.intro(s.duel.intro, { resume: s.duel });
     } else if (state.inDuel) {
         duel.close();
         state.inDuel = false;
         doc.cardLayer.classList.remove('hidden');
-        doc.packsButton.disabled = doc.lobbyButton.disabled = false;
     }
+    refreshTopButtons();
     refreshAction();
     refreshDeck();
 });
@@ -555,7 +599,7 @@ conn.on(messageType.duelIntro, (data) => {
     if (panel.isOpen) panel.close();
     if (state.levelPickerOpen) closeLevelPicker();
     modal.close();
-    doc.packsButton.disabled = doc.lobbyButton.disabled = true;
+    refreshTopButtons();
     steal.hide({ toDuel: true });
     flow([{ el: doc.cardLayer, keyframes: [{ opacity: 0 }], duration: 260, easing: EASE.in }])
         .then(() => { if (state.inDuel) doc.cardLayer.classList.add('hidden'); });
@@ -564,6 +608,7 @@ conn.on(messageType.duelIntro, (data) => {
     duel.intro(data);
 });
 
+conn.on(messageType.duelReadyState, (d) => duel.onReadyState(d));
 conn.on(messageType.duelStart, ({ startAt }) => duel.start(startAt));
 conn.on(messageType.duelState, (d) => duel.onState(d));
 conn.on(messageType.duelPaused, (d) => duel.onPaused(d));
@@ -581,7 +626,7 @@ conn.on(messageType.duelEnd, async ({ winnerId, winnerName, reason }) => {
     flow([{ el: doc.cardLayer, keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 380, easing: EASE.out, offset: 140 }]);
     await duel.leave();
     state.inDuel = false;
-    doc.packsButton.disabled = doc.lobbyButton.disabled = false;
+    refreshTopButtons();
     const q = state.queuedQuestion;
     state.queuedQuestion = null;
     if (q && state.room) openQuestion(q);
@@ -611,7 +656,8 @@ conn.onStatus((s) => {
 // ---------------------------------------------------------------------------------------
 // UI events
 // ---------------------------------------------------------------------------------------
-table.bindDeck({ onTap: pull, onHold: openLevelPicker, holdMs: consts.holdToPickMs });
+table.bindDeck({ onTap: pull });
+doc.optionsButton.addEventListener('click', () => (state.levelPickerOpen ? closeLevelPicker() : openLevelPicker()));
 doc.acceptButton.addEventListener('click', onActionButton);
 doc.lobbyButton.addEventListener('click', () => {
     if (panel.isOpen) panel.close();
@@ -620,7 +666,8 @@ doc.lobbyButton.addEventListener('click', () => {
 doc.singleButton.addEventListener('click', async () => {
     if (inRoom()) conn.send(messageType.leaveRoom, {});
     modal.close();
-    await goSingle({ refetch: true });
+    const loaded = showLoading('Loading the cards…');
+    try { await goSingle({ refetch: true }); } finally { loaded(); }
     renderPanel();
     updateDeckLabel();
 });
@@ -629,7 +676,19 @@ doc.joinViewButton.addEventListener('click', () => modal.showView('join'));
 doc.joinBackButton.addEventListener('click', () => modal.showView('menu'));
 doc.joinButton.addEventListener('click', joinRoom);
 doc.codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinRoom(); });
-doc.startButton.addEventListener('click', () => conn.send(messageType.startGame, {}));
+doc.startButton.addEventListener('click', async () => {
+    const done = setBusy(doc.startButton, 'Starting…');
+    try {
+        const answer = conn.waitFor([messageType.roomState, messageType.error]);
+        conn.send(messageType.startGame, {});
+        await answer;
+    } catch (err) {
+        toast(err.message, 'error');
+    } finally {
+        done({ restoreText: false });
+        if (state.room) modal.setRoom({ code: state.room.code, players: state.room.players, hostId: state.room.hostId, youId: youId() });
+    }
+});
 doc.leaveButton.addEventListener('click', () => {
     conn.send(messageType.leaveRoom, {});
     modal.showView('menu');
@@ -687,7 +746,8 @@ window.addEventListener('keydown', (e) => {
 async function boot() {
     setLevel(state.level, { quiet: true });
     modal.setName(getCookie(consts.nameCookie) || '');
-    await fetchPacks();
+    const loaded = showLoading('Loading the cards…');
+    try { await fetchPacks(); } finally { loaded(); }
     initSingleDeck();
     initCollapsed();
     renderPanel();
@@ -701,8 +761,13 @@ async function boot() {
         try {
             const name = cleanName(getCookie(consts.nameCookie) || '') || 'Tester';
             conn.wanted = true;
-            await conn.hello(name);
-            conn.send(messageType.debugDuel, { gameId: debugId });
+            const loaded = showLoading('Starting the debug duel…');
+            try {
+                await conn.hello(name);
+                const answer = conn.waitFor([messageType.duelIntro, messageType.roomState, messageType.error]);
+                conn.send(messageType.debugDuel, { gameId: debugId });
+                await answer;
+            } finally { loaded(); }
         } catch (err) {
             toast(err.message || 'Cannot reach the server.', 'error');
         }
@@ -710,11 +775,14 @@ async function boot() {
     }
     if (conn.resumeToken) {
         conn.wanted = true;
+        const loaded = showLoading('Reconnecting to your room…');
         try {
             await conn.resume();
         } catch (err) {
             conn.wanted = false;
             conn.close();
+        } finally {
+            loaded();
         }
     }
 }

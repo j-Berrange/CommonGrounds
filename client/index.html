@@ -43,10 +43,12 @@
                     </svg>
                 </div>
                 <div class="slot-a-wrap">
-                    <!-- absolutely placed above slot a, so slot a (and the card on it) never moves -->
-                    <div class="question-banner" id="question-banner" hidden>
-                        <p class="qb-role" id="qb-role">You are asking</p>
-                        <p class="qb-sub" id="qb-sub"></p>
+                    <!-- the banner row always keeps its height, so slot a (and the card on it) never moves -->
+                    <div class="banner-space">
+                        <div class="question-banner" id="question-banner" hidden>
+                            <p class="qb-role" id="qb-role">You are asking</p>
+                            <p class="qb-sub" id="qb-sub"></p>
+                        </div>
                     </div>
                     <div class="slot slot-a" id="slot-a" aria-hidden="true"></div>
                 </div>
@@ -57,13 +59,16 @@
 
             <div class="deck-area">
                 <p class="deck-label" id="deck-label"></p>
-                <div class="deck" id="deck" role="button" tabindex="0" aria-label="Deck. Tap to pull a card, hold to choose the level.">
+                <div class="deck" id="deck" role="button" tabindex="0" aria-label="Deck. Tap to pull a card.">
                     <div class="deck-card"></div>
                     <div class="deck-card"></div>
                     <div class="deck-card"></div>
                     <div class="deck-card"></div>
-                    <div class="deck-hold" id="deck-hold" aria-hidden="true"></div>
                 </div>
+                <button class="options-btn" id="options-button" type="button" aria-label="Options: choose the level" aria-expanded="false" aria-controls="level-picker">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="16" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="10" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+                    <span class="options-level" id="options-level">1</span>
+                </button>
             </div>
         </main>
 

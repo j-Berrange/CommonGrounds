@@ -25,6 +25,13 @@ export class StealPopup {
         this.onAnswer(duel);
     }
 
+    /** The answer did not go through: let the player answer again. */
+    reopen() {
+        if (this.current !== 'steal') return;
+        this.answered = false;
+        this.duelButton.disabled = this.nahButton.disabled = false;
+    }
+
     showOffer({ fromName, card }) {
         this.answered = false;
         this.duelButton.disabled = this.nahButton.disabled = false;

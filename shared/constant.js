@@ -26,12 +26,12 @@ const consts = Object.freeze({
 
     // duels (11)
     duelCountdownLeadMs: 3500,
-    duelReadyTimeoutMs: 20000,
+    duelReadyTimeoutMs: 60000,     // both players tap Start on the intro; after this the duel starts anyway
     duelResultHoldMs: 2200,
     duelTickMs: 1000 / 60,
     duelMaxOvertimeMs: 60000,
     duelRecentGames: 3,
-    duelInputsPerSecond: 70,
+    duelInputsPerSecond: 300,
     interpolationDelayMs: 100,
 
     playerColors: ['#3267e2', '#f25c5c']

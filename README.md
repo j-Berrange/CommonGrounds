@@ -21,7 +21,7 @@ Other scripts:
 |---|---|
 | `npm run debug` | Same as `dev`, with duel debugging on (`--debug-duels`). Open `/?duel=<id>` to play any minigame against a bot, for example `http://localhost:3000/?duel=airHockey`. Setting `DEBUG_DUELS=1` does the same. |
 | `npm run test:games` | Plays every minigame bot against bot, 6 times each, on a fake clock (takes seconds). Fails on any exception or a duel without exactly one winner. |
-| `node tools/simulateGames.js pool8 --runs 20 --verbose` | One game, more runs, with a log per run. |
+| `node tools/simulateGames.js airHockey --runs 20 --verbose` | One game, more runs, with a log per run. |
 | `node tools/simulateGames.js --file shared/games/Foo.js` | A game that is not in `registry.js` yet. |
 | `node tools/makeTestSong.js` | Regenerates the Für Elise test song for piano tiles (needs `ffmpeg` on the PATH). |
 

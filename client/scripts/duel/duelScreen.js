@@ -87,6 +87,12 @@ export class DuelScreen {
         this.arena.appendChild(this.canvas);
         this.overlay = el('div', 'duel-overlay');
         this.arena.appendChild(this.overlay);
+        // shown when the server goes quiet mid-duel (lag / buffering)
+        this.lagEl = el('div', 'duel-lag');
+        this.lagEl.setAttribute('role', 'status');
+        this.lagEl.append(el('span', 'spinner'), el('span', '', 'Waiting for the server…'));
+        this.lagEl.hidden = true;
+        this.arena.appendChild(this.lagEl);
         this.strip = el('div', 'duel-controls');
         r.append(bar, this.arena, this.strip);
         this.ctx = this.canvas.getContext('2d');
@@ -124,6 +130,7 @@ export class DuelScreen {
         this.serverHud = null;
         this.lastReportAt = 0;
         this.reportedDone = false;
+        this.lastStateAt = 0;
         this.flipped = !!data.twoEnded && data.playerIndex === 1;
         this.colors = cssColors();
         document.body.classList.add('in-duel');
@@ -174,6 +181,12 @@ export class DuelScreen {
             if (token !== this.token) { game.destroy(); return; }
             this.game = game;
             this.net = new NetSync(G.meta);
+            // prediction: this client runs the simulation too and corrects it with the server's state
+            this.predict = G.meta.kind === 'realtime' && !!G.meta.predict;
+            this.simTime = 0;
+            this.seq = 0;
+            this.inputLog = [];
+            if (this.predict) this.conn.keepSyncing(true);
             this.controls = new Controls({
                 meta: G.meta, custom: G.customControls, canvas: this.canvas, surface: this.arena, strip: this.strip,
                 flipped: this.flipped, now: () => this.conn.serverNow(), emit: (input) => this.input(input)
@@ -186,20 +199,79 @@ export class DuelScreen {
             if (this.loadingEl) this.loadingEl.textContent = 'Could not load this game on this device. Reload the page after the duel.';
         }
         if (token !== this.token) return;
-        if (this.loadingEl && !loadFailed) this.loadingEl.textContent = `Ready. Waiting for ${data.playerNames[data.playerIndex === 0 ? 1 : 0]}…`;
-        this.conn.send(messageType.duelReady, {});
         this.loop();
+        if (resume && resume.startAt) {
+            // already counted down or playing: no Start step
+        } else {
+            this.showStartButton(data, loadFailed);
+        }
 
         if (resume) {
-            if (resume.snapshot && this.game) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot });
+            if (resume.snapshot && this.game) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot, ack: resume.ack });
             if (resume.startAt) this.start(resume.startAt, { skipCountdown: this.conn.serverNow() > resume.startAt });
             if (resume.paused) this.setPaused(true);
         }
     }
 
+    /**
+     * The intro stays up until BOTH players tapped Start (the server then sends duelStart).
+     * A load failure still gets the button, so the other player is never stuck.
+     */
+    showStartButton(data, loadFailed) {
+        const me = data.playerIndex, other = me === 0 ? 1 : 0;
+        this.otherName = data.playerNames[other];
+        if (this.loadingEl && !loadFailed) this.loadingEl.remove();
+        const btn = el('button', 'block-btn solid duel-start', 'Start');
+        btn.type = 'button';
+        this.readyEl = el('p', 'duel-ready', '');
+        this.startBtn = btn;
+        this.overlay.append(btn, this.readyEl);
+        this.readyState = Array.isArray(data.ready) ? data.ready.slice() : [false, false];
+        this.readyBy = data.readyBy || 0;
+        btn.addEventListener('click', () => {
+            if (btn.disabled) return;
+            primeAudio();
+            btn.disabled = true;
+            btn.textContent = 'Ready';
+            this.readyState[me] = true;
+            this.conn.send(messageType.duelReady, {});
+            this.renderReady();
+        });
+        if (this.readyState[me]) { btn.disabled = true; btn.textContent = 'Ready'; }
+        if (!reducedMotion()) btn.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: EASE.out });
+        this.renderReady();
+        clearInterval(this.readyTimer);
+        this.readyTimer = setInterval(() => this.renderReady(), 1000);
+    }
+
+    renderReady() {
+        if (!this.readyEl || !this.data) return;
+        if (this.startAt) { clearInterval(this.readyTimer); return; }
+        const me = this.data.playerIndex, other = me === 0 ? 1 : 0;
+        const r = this.readyState || [false, false];
+        let line;
+        if (r[me] && r[other]) line = 'Both ready';
+        else if (r[me]) line = `Waiting for ${this.otherName} to tap Start…`;
+        else if (r[other]) line = `${this.otherName} is ready`;
+        else line = `Both players tap Start`;
+        const left = this.readyBy ? Math.ceil((this.readyBy - this.conn.serverNow()) / 1000) : 0;
+        if (left > 0 && left <= 15) line += ` · starts by itself in ${left} s`;
+        if (this.readyEl.textContent !== line) this.readyEl.textContent = line;
+    }
+
+    /** Server: who has tapped Start so far. */
+    onReadyState({ ready }) {
+        if (!Array.isArray(ready)) return;
+        this.readyState = ready.slice();
+        this.renderReady();
+    }
+
     // ------------------------------------------------------------------ countdown (11.1 step 3)
     start(startAt, { skipCountdown = false } = {}) {
         this.startAt = startAt;
+        clearInterval(this.readyTimer);
+        if (this.readyEl) this.readyEl.textContent = 'Both ready';
+        if (this.startBtn) { this.startBtn.disabled = true; this.startBtn.textContent = 'Ready'; }
         if (this.game) this.game.startAt = startAt;
         const o = this.overlay;
         if (skipCountdown) {
@@ -238,10 +310,13 @@ export class DuelScreen {
 
     // ------------------------------------------------------------------ messages
     onState(d) {
+        this.lastStateAt = performance.now();
         if (!this.game) return;
         if (typeof d.cap === 'number') this.cap = d.cap;
         this.serverHud = d.hud || null;
-        if (this.G.meta.kind === 'realtime') this.net.push(d.t, d.s);
+        if (this.predict) {
+            try { this.reconcile(d); } catch (e) { console.error('reconcile failed', e); }
+        } else if (this.G.meta.kind === 'realtime') this.net.push(d.t, d.s);
         else {
             try { this.game.applySnapshot(d.s); } catch (e) { console.error('applySnapshot failed', e); }
         }
@@ -254,7 +329,94 @@ export class DuelScreen {
             sent = this.game.prepareInput(input) || input;
             this.game.onInput(this.data.playerIndex, sent);
         } catch (e) { console.error('onInput failed', e); }
+        if (this.predict) {
+            // kept until the server says it applied it, so a correction can replay it
+            const seq = ++this.seq;
+            this.inputLog.push({ seq, at: this.simTime, input: sent });
+            if (this.inputLog.length > 600) this.inputLog.shift();
+            // at = the sim time it was applied here; the server applies it at the same game time
+            this.conn.send(messageType.duelInput, { input: sent, seq, at: Math.round(this.simTime * 10) / 10 });
+            return;
+        }
         if (this.G.meta.kind !== 'solo') this.conn.send(messageType.duelInput, { input: sent });
+    }
+
+    // ------------------------------------------------------------------ prediction (meta.predict)
+    /** Steps the local simulation at the server's fixed 60 Hz up to game time target. */
+    advanceSim(target) {
+        const g = this.game, DT = consts.duelTickMs;
+        let n = 0;
+        while (this.simTime + DT <= target + 0.01 && n < 8) {
+            this.simTime = Math.round(this.simTime / DT + 1) * DT;     // stay exactly on the tick grid
+            g.elapsedMs = this.simTime;
+            g.step(DT);
+            n++;
+        }
+        // far behind (the tab was in the background): jump; the next state from the server fixes the world
+        if (target - this.simTime > DT * 8) this.simTime = target;
+    }
+
+    /**
+     * A state from the server: rewind to it, replay own inputs it has not seen yet, and step back up
+     * to where this client was. The visible jump is kept as an offset that fades out (smoothing).
+     */
+    reconcile(d) {
+        const g = this.game, me = this.data.playerIndex, DT = consts.duelTickMs;
+        const ack = Array.isArray(d.ack) ? Number(d.ack[me]) || 0 : 0;
+        if (ack) this.inputLog = this.inputLog.filter(e => e.seq > ack);
+        const before = g.visualState();
+        // the state's time is rounded to 0.1 ms: snap it to the 60 Hz tick grid both sides step on
+        const st = Math.round(d.t / DT) * DT;
+        const target = Math.max(this.simTime, st);
+        g.setState(d.s);
+        let t = st;
+        g.elapsedMs = t;
+        const log = this.inputLog;
+        let i = 0;
+        const applyUpTo = (time) => { while (i < log.length && log[i].at <= time + 0.5) g.onInput(me, log[i++].input); };
+        applyUpTo(t);
+        let n = 0;
+        while (t + DT <= target + 0.01 && n < 24) {
+            t += DT;
+            g.elapsedMs = t;
+            g.step(DT);
+            applyUpTo(t);
+            n++;
+        }
+        while (i < log.length) g.onInput(me, log[i++].input);
+        this.simTime = t;
+        const after = g.visualState();
+        if (!before || !after) return;
+        for (const k of Object.keys(after)) {
+            const a = after[k], b = before[k];
+            if (!b || !a) { delete g._vis[k]; continue; }
+            const o = g._vis[k] || [0, 0, 0];
+            const dx = b[0] - a[0] + o[0], dy = b[1] - a[1] + o[1];
+            if (Math.hypot(dx, dy) > 140) { delete g._vis[k]; continue; }   // a reset (goal, new round): snap
+            let da = 0;
+            if (a.length > 2 && b.length > 2) {
+                da = b[2] - a[2] + (o[2] || 0);
+                da = Math.atan2(Math.sin(da), Math.cos(da));
+            }
+            g._vis[k] = [dx, dy, da];
+        }
+    }
+
+    /** How far this client's simulation runs ahead of the server clock (ms). */
+    lead() {
+        const r = Number(this.conn.rtt) || 80;
+        return Math.max(20, Math.min(250, r / 2 + 30));
+    }
+
+    /** Fades the smoothing offsets (about 100 ms). */
+    decayVis(dt) {
+        const g = this.game;
+        const f = Math.exp(-dt / 70);
+        for (const k of Object.keys(g._vis)) {
+            const o = g._vis[k];
+            o[0] *= f; o[1] *= f; o[2] = (o[2] || 0) * f;
+            if (Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]) < 0.05) delete g._vis[k];
+        }
     }
 
     setPaused(on, { waitingFor = '', secondsLeft = 0 } = {}) {
@@ -328,6 +490,8 @@ export class DuelScreen {
 
     close() {
         this.active = false;
+        clearInterval(this.readyTimer);
+        this.readyEl = this.startBtn = null;
         this.token = null;
         this.destroyGame();
         this.root.hidden = true;
@@ -339,6 +503,7 @@ export class DuelScreen {
 
     destroyGame() {
         cancelAnimationFrame(this.raf);
+        this.conn.keepSyncing(false);
         this.raf = 0;
         if (this.controls) { this.controls.destroy(); this.controls = null; }
         if (this.resizeObs) { this.resizeObs.disconnect(); this.resizeObs = null; }
@@ -380,12 +545,19 @@ export class DuelScreen {
             if (meta.kind === 'solo') {
                 if (started && !this.paused && !this.ended) g.step(dt);
                 this.report(started);
+            } else if (this.predict) {
+                // run ahead of the server by half a round trip (+ margin), so inputs reach it in time
+                if (started && !this.paused && !this.ended) this.advanceSim(elapsed + this.lead());
+                g.elapsedMs = started ? this.simTime : elapsed;
+                this.decayVis(dt);
             } else if (meta.kind === 'realtime') {
                 const { snap, alpha: a } = this.net.sample(elapsed - consts.interpolationDelayMs);
                 alpha = a;
                 if (snap) g.applySnapshot(snap);
             }
         } catch (e) { console.error('duel frame failed', e); }
+
+        this.checkLag(started);
 
         // draw
         const ctx = this.ctx;
@@ -416,6 +588,17 @@ export class DuelScreen {
         hud = hud || this.serverHud || '';
         if (elapsed > this.data.maxDurationMs && started) hud = hud || 'Overtime';
         if (this.hudEl.textContent !== hud) this.hudEl.textContent = hud;
+    }
+
+    /** Lag badge: no state from the server for a while during play. */
+    checkLag(started) {
+        if (!this.lagEl) return;
+        const kind = this.G.meta.kind;
+        const limit = kind === 'realtime' ? 450 : 2600;
+        const quiet = started && !this.paused && !this.ended && this.lastStateAt && this.conn.serverNow() > this.startAt + 1000
+            && performance.now() - this.lastStateAt > limit;
+        if (this.lagEl.hidden === !quiet) return;
+        this.lagEl.hidden = !quiet;
     }
 
     report(started) {

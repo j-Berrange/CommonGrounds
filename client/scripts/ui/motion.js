@@ -24,7 +24,7 @@ export function interrupt(el) {
 }
 
 /**
- * steps: [{ el, keyframes, duration, easing, offset? }]  or a nested array for steps that run together.
+ * steps: [{ el, keyframes, duration, easing, offset?, onStart?, onEnd? }]  or a nested array for steps that run together.
  * Each step (or group) starts 200 ms before the previous one ends. Never waits for animationend.
  * Keyframes may list only the end state: the start is then taken from wherever the element is,
  * which is what makes overlapping steps on the same element continuous.
@@ -57,7 +57,8 @@ export function flow(steps, overlap = 200) {
             a.finished.then(() => {
                 try { a.commitStyles(); } catch (e) { /* not rendered */ }
                 a.cancel();
-            }).catch(() => { /* cancelled by an interrupt */ });
+                if (s.onEnd) s.onEnd();
+            }).catch(() => { /* cancelled by an interrupt: onEnd does not run */ });
         }
         t += Math.max(0, groupLen - overlap);
     }

@@ -13,7 +13,6 @@ import { Sumo } from './Sumo.js';
 import { LightCycles } from './LightCycles.js';
 import { TankRicochet } from './TankRicochet.js';
 import { HeadSoccer } from './HeadSoccer.js';
-import { Pool8 } from './Pool8.js';
 import { Racing } from './Racing.js';
 import { PianoTiles } from './PianoTiles.js';
 
@@ -29,7 +28,6 @@ export const MINIGAMES = [
     LightCycles,
     TankRicochet,
     HeadSoccer,
-    Pool8,
     Racing,
     PianoTiles
 ];

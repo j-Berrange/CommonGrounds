@@ -48,13 +48,12 @@ export class CardTable {
      * @param {HTMLTemplateElement} o.template
      * @param {HTMLElement} o.intro
      */
-    constructor({ layer, slots, deck, template, intro, holdBar }) {
+    constructor({ layer, slots, deck, template, intro }) {
         this.layer = layer;
         this.slots = slots;
         this.deck = deck;
         this.template = template;
         this.intro = intro;
-        this.holdBar = holdBar;
         this.cards = { a: null, b: null, c: null, d: null };   // { el, card }
         this.hiddenHeld = null;                                  // target's own card during a question
         this.busyUntil = 0;
@@ -104,6 +103,7 @@ export class CardTable {
             el.style.transform = `translate(${p.x}px, ${p.y}px) rotate(${p.r}deg)`;
             el.style.opacity = p.o;
             el.style.zIndex = String(DECK_POS.length - i);
+            el.classList.toggle('top', i === 0);     // only the top card shows the name
         });
     }
 
@@ -183,6 +183,7 @@ export class CardTable {
         const settle = this.deckOrder.map((dEl, i) => {
             const p = DECK_POS[i];
             dEl.style.zIndex = String(DECK_POS.length - i);
+            dEl.classList.toggle('top', i === 0);
             if (dEl === taken) {
                 interrupt(dEl);
                 dEl.style.opacity = '0';
@@ -292,31 +293,21 @@ export class CardTable {
     }
 
     // ---------------------------------------------------------------- deck input (tap / hold)
-    bindDeck({ onTap, onHold, holdMs }) {
-        let timer = null, pressed = false, held = false, holdAnim = null;
-        const cancelHold = () => {
-            clearTimeout(timer);
-            timer = null;
-            if (holdAnim) { holdAnim.cancel(); holdAnim = null; }
-        };
+    /** Tap the deck to pull. The level picker has its own button (options, bottom left). */
+    bindDeck({ onTap }) {
+        let pressed = false;
         this.deck.addEventListener('pointerdown', (e) => {
             if (e.button !== undefined && e.button !== 0) return;
             if (this.deck.classList.contains('disabled')) return;
-            pressed = true; held = false;
+            pressed = true;
             try { this.deck.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-            // progress fill while holding (a progress bar may be linear)
-            holdAnim = this.holdBar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: holdMs, easing: 'linear', fill: 'forwards' });
-            timer = setTimeout(() => { held = true; cancelHold(); onHold(); }, holdMs);
         });
-        const up = () => {
+        this.deck.addEventListener('pointerup', () => {
             if (!pressed) return;
             pressed = false;
-            const wasHeld = held;
-            cancelHold();
-            if (!wasHeld) onTap();
-        };
-        this.deck.addEventListener('pointerup', up);
-        this.deck.addEventListener('pointercancel', () => { pressed = false; cancelHold(); });
+            onTap();
+        });
+        this.deck.addEventListener('pointercancel', () => { pressed = false; });
         this.deck.addEventListener('contextmenu', (e) => e.preventDefault());
         this.deck.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') { e.preventDefault(); onTap(); }
