@@ -1,0 +1,428 @@
+// The generic duel screen (11, 12.1): intro, countdown, canvas sizing, render loop, pause, result.
+// Knows no game by name: it finds the class in the registry by the id the server sends.
+
+import { consts } from '/shared/constant.js';
+import { messageType } from '/shared/networkMessages.js';
+import { flow, EASE, wait, reducedMotion } from '../ui/motion.js';
+import { Controls, isTouchDevice } from './controls.js';
+import { NetSync } from './netSync.js';
+
+const W = 540, H = 960;
+let registryPromise = null;
+
+/** Loads every game module once (prefetched when a room starts). */
+export function loadRegistry() {
+    if (!registryPromise) registryPromise = import('/shared/games/registry.js').then(m => m.MINIGAMES);
+    return registryPromise;
+}
+
+let audioCtx = null;
+/** One shared AudioContext, created on the first user gesture (autoplay rules). */
+export function primeAudio() {
+    try {
+        if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => { });
+    } catch (e) { audioCtx = null; }
+    return audioCtx;
+}
+
+function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+}
+
+function cssColors() {
+    const s = getComputedStyle(document.documentElement);
+    const v = (n) => s.getPropertyValue(n).trim();
+    return { bg: v('--bg'), ink: v('--ink'), muted: v('--muted'), line: v('--line'), card: v('--card'), panel: v('--panel'), p1: v('--p1'), p2: v('--p2'), accent: v('--accent') };
+}
+
+export class DuelScreen {
+    /**
+     * @param {object} o
+     * @param {HTMLElement} o.root      the #duel section
+     * @param {import('../connection.js').Connection} o.conn
+     */
+    constructor({ root, conn }) {
+        this.root = root;
+        this.conn = conn;
+        this.active = false;
+        this.game = null;
+    }
+
+    // ------------------------------------------------------------------ build
+    build(intro) {
+        const r = this.root;
+        r.replaceChildren();
+        const bar = el('div', 'duel-bar');
+        const sideL = el('div', 'duel-side');
+        const sideR = el('div', 'duel-side right');
+        const me = intro.playerIndex, other = me === 0 ? 1 : 0;
+        // you on the left, the opponent on the right, each in their own player colour
+        this.nameEls = [null, null];
+        this.scoreEls = [null, null];
+        const fill = (side, i) => {
+            const n = el('span', 'duel-name', i === me ? `${intro.playerNames[i]} (you)` : intro.playerNames[i]);
+            const s = el('span', 'duel-score', '0');
+            n.style.color = s.style.color = i === 0 ? 'var(--p1)' : 'var(--p2)';
+            if (side === sideL) side.append(n, s); else side.append(s, n);
+            this.nameEls[i] = n; this.scoreEls[i] = s;
+        };
+        fill(sideL, me);
+        fill(sideR, other);
+        const mid = el('div', 'duel-mid');
+        this.timeEl = el('div', 'duel-time', '');
+        this.hudEl = el('div', 'duel-hud', '');
+        mid.append(this.timeEl, this.hudEl);
+        bar.append(sideL, mid, sideR);
+
+        this.arena = el('div', 'duel-arena');
+        this.canvas = document.createElement('canvas');
+        this.canvas.setAttribute('aria-label', intro.title);
+        this.arena.appendChild(this.canvas);
+        this.overlay = el('div', 'duel-overlay');
+        this.arena.appendChild(this.overlay);
+        this.strip = el('div', 'duel-controls');
+        r.append(bar, this.arena, this.strip);
+        this.ctx = this.canvas.getContext('2d');
+        this.resizeObs = new ResizeObserver(() => this.fit());
+        this.resizeObs.observe(this.arena);
+    }
+
+    fit() {
+        if (!this.arena) return;
+        const box = this.arena.getBoundingClientRect();
+        const scale = Math.max(0.1, Math.min(box.width / W, box.height / H));
+        const cw = W * scale, ch = H * scale;
+        const dpr = Math.min(window.devicePixelRatio || 1, 3);
+        this.canvas.style.width = `${cw}px`;
+        this.canvas.style.height = `${ch}px`;
+        this.canvas.style.left = `${(box.width - cw) / 2}px`;
+        this.canvas.style.top = `${(box.height - ch) / 2}px`;
+        this.canvas.width = Math.round(cw * dpr);
+        this.canvas.height = Math.round(ch * dpr);
+        this.pxScale = scale * dpr;
+    }
+
+    // ------------------------------------------------------------------ intro (11.1 step 2)
+    /** Shows the intro, loads the game + assets, then sends duelReady. */
+    async intro(data, { resume = null } = {}) {
+        this.destroyGame();
+        this.active = true;
+        this.ended = false;
+        this.data = data;
+        this.startAt = null;
+        this.paused = false;
+        this.cap = data.maxDurationMs;
+        this.serverHud = null;
+        this.lastReportAt = 0;
+        this.reportedDone = false;
+        this.flipped = !!data.twoEnded && data.playerIndex === 1;
+        this.colors = cssColors();
+        document.body.classList.add('in-duel');
+        this.build(data);
+        this.root.hidden = false;
+        this.fit();
+        if (!resume) {
+            flow([{ el: this.root, keyframes: [{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], duration: 380, easing: EASE.out }]);
+        }
+
+        // intro card
+        const touch = isTouchDevice();
+        const o = this.overlay;
+        o.className = 'duel-overlay';
+        o.replaceChildren(
+            el('p', 'duel-kicker', 'Duel'),
+            el('h2', 'duel-title', data.title),
+            el('p', 'duel-goal', data.goal),
+            el('p', 'duel-howto', touch ? data.howTo.touch : data.howTo.keys)
+        );
+        const vs = el('div', 'duel-vs');
+        vs.append(el('span', 'p1', data.playerNames[0]), el('small', '', 'vs'), el('span', 'p2', data.playerNames[1]));
+        o.appendChild(vs);
+        this.loadingEl = el('p', 'duel-loading', 'Loading…');
+        o.appendChild(this.loadingEl);
+        // one group, each line 40 ms after the previous one
+        flow([[...o.children].map((c, i) => ({
+            el: c, keyframes: [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
+            duration: 320, easing: EASE.out, offset: i * 40
+        }))]);
+
+        const token = this.token = {};
+        try {
+            const list = await loadRegistry();
+            const G = list.find(x => x.meta.id === data.gameId);
+            if (!G) throw new Error(`This page does not know the game "${data.gameId}". Reload the page.`);
+            if (token !== this.token) return;
+            this.G = G;
+            const game = new G({ seed: data.seed, playerNames: data.playerNames, playerIndex: data.playerIndex, extra: data.extra, isServer: false });
+            game.attachClock(() => this.conn.serverNow());
+            await game.init();
+            const api = {
+                fileUrl: (name) => `/shared/minigameFiles/${encodeURIComponent(G.meta.id)}/${encodeURIComponent(name)}`,
+                audioContext: () => primeAudio()
+            };
+            await game.loadAssets(api);
+            if (token !== this.token) { game.destroy(); return; }
+            this.game = game;
+            this.net = new NetSync(G.meta);
+            this.controls = new Controls({
+                meta: G.meta, custom: G.customControls, canvas: this.canvas, surface: this.arena, strip: this.strip,
+                flipped: this.flipped, now: () => this.conn.serverNow(), emit: (input) => this.input(input)
+            });
+            this.fit();
+        } catch (err) {
+            console.error('duel load failed', err);
+            if (this.loadingEl) this.loadingEl.textContent = 'Could not load this game. Waiting for the server…';
+        }
+        if (token !== this.token) return;
+        if (this.loadingEl) this.loadingEl.textContent = `Ready. Waiting for ${data.playerNames[data.playerIndex === 0 ? 1 : 0]}…`;
+        this.conn.send(messageType.duelReady, {});
+        this.loop();
+
+        if (resume) {
+            if (resume.snapshot && this.game) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot });
+            if (resume.startAt) this.start(resume.startAt, { skipCountdown: this.conn.serverNow() > resume.startAt });
+            if (resume.paused) this.setPaused(true);
+        }
+    }
+
+    // ------------------------------------------------------------------ countdown (11.1 step 3)
+    start(startAt, { skipCountdown = false } = {}) {
+        this.startAt = startAt;
+        if (this.game) this.game.startAt = startAt;
+        const o = this.overlay;
+        if (skipCountdown) {
+            o.replaceChildren();
+            o.className = 'duel-overlay clear';
+            if (this.controls) this.controls.setEnabled(true);
+            return;
+        }
+        const run = async () => {
+            const until = (t) => new Promise(r => setTimeout(r, Math.max(0, t - this.conn.serverNow())));
+            await until(startAt - 3000);
+            if (!this.active || this.startAt !== startAt) return;
+            o.className = 'duel-overlay dim';
+            const num = el('div', 'duel-count', '');
+            o.replaceChildren(num);
+            for (const label of ['3', '2', '1', 'GO']) {
+                const when = label === 'GO' ? startAt : startAt - Number(label) * 1000;
+                await until(when);
+                if (!this.active || this.startAt !== startAt) return;
+                num.textContent = label;
+                if (label === 'GO') {
+                    o.className = 'duel-overlay clear';
+                    if (this.controls) this.controls.setEnabled(true);
+                }
+                if (!reducedMotion()) {
+                    num.animate([{ opacity: 0, transform: 'scale(1.35)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 320, easing: EASE.out });
+                }
+            }
+            await wait(450);
+            if (this.startAt === startAt && !this.ended && num.isConnected) {
+                flow([{ el: num, keyframes: [{ opacity: 0, transform: 'scale(.9)' }], duration: 220, easing: EASE.in }]).then(() => num.remove());
+            }
+        };
+        run();
+    }
+
+    // ------------------------------------------------------------------ messages
+    onState(d) {
+        if (!this.game) return;
+        if (typeof d.cap === 'number') this.cap = d.cap;
+        this.serverHud = d.hud || null;
+        if (this.G.meta.kind === 'realtime') this.net.push(d.t, d.s);
+        else {
+            try { this.game.applySnapshot(d.s); } catch (e) { console.error('applySnapshot failed', e); }
+        }
+    }
+
+    input(input) {
+        if (!this.game || this.ended || this.paused || !this.startAt || this.conn.serverNow() < this.startAt) return;
+        let sent = input;
+        try {
+            sent = this.game.prepareInput(input) || input;
+            this.game.onInput(this.data.playerIndex, sent);
+        } catch (e) { console.error('onInput failed', e); }
+        if (this.G.meta.kind !== 'solo') this.conn.send(messageType.duelInput, { input: sent });
+    }
+
+    setPaused(on, { waitingFor = '', secondsLeft = 0 } = {}) {
+        if (on) {
+            if (!this.paused) {
+                this.paused = true;
+                this.pausedElapsed = this.elapsed();
+                if (this.controls) this.controls.setEnabled(false);
+                try { this.game && this.game.onPause(); } catch (e) { /* ignore */ }
+            }
+            this.showPause(waitingFor, secondsLeft);
+        } else {
+            if (!this.paused) return;
+            this.paused = false;
+            if (this.pauseEl) { this.pauseEl.remove(); this.pauseEl = null; }
+            if (this.controls && this.startAt && this.conn.serverNow() >= this.startAt) this.controls.setEnabled(true);
+            try { this.game && this.game.onResume(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    showPause(name, secondsLeft) {
+        if (!name) return;
+        if (!this.pauseEl) {
+            this.pauseEl = el('div', 'duel-overlay dim');
+            this.pauseText = el('div', 'duel-pause-text', '');
+            this.pauseCount = el('div', 'duel-pause-count', '');
+            this.pauseEl.append(this.pauseText, this.pauseCount);
+            this.arena.appendChild(this.pauseEl);
+        }
+        this.pauseText.textContent = `Waiting for ${name} to reconnect…`;
+        this.pauseCount.textContent = String(secondsLeft);
+    }
+
+    onPaused(d) { this.setPaused(true, d); }
+
+    onResumed(d) {
+        if (typeof d.startAt === 'number' && d.startAt) {
+            this.startAt = d.startAt;
+            if (this.game) this.game.startAt = d.startAt;
+        }
+        this.setPaused(false);
+        if (this.net) this.net.clear();
+    }
+
+    // ------------------------------------------------------------------ result (11.4)
+    /** Shows "[Name] wins!" for 2.2 s. Resolves when the screen should flow back to the table. */
+    async showResult({ winnerName, winnerIndex, reason, loserName }) {
+        this.ended = true;
+        if (this.controls) this.controls.setEnabled(false);
+        if (this.pauseEl) { this.pauseEl.remove(); this.pauseEl = null; }
+        const o = this.overlay;
+        o.className = 'duel-overlay dim';
+        const big = el('h2', 'duel-result', `${winnerName} wins!`);
+        big.style.color = winnerIndex === 1 ? 'var(--p2)' : 'var(--p1)';
+        const sub = el('p', 'duel-result-sub', `${winnerName} asks the question.`);
+        const kicker = el('p', 'duel-kicker', reason === 'forfeit' ? `${loserName} did not come back` : reason === 'time' ? 'Time is up' : 'Duel over');
+        o.replaceChildren(kicker, big, sub);
+        await flow([
+            { el: kicker, keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 240, easing: EASE.out },
+            { el: big, keyframes: [{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], duration: 380, easing: EASE.out },
+            { el: sub, keyframes: [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], duration: 300, easing: EASE.out }
+        ]);
+        await wait(consts.duelResultHoldMs);
+    }
+
+    /** Flows the duel screen away (the table comes back underneath). */
+    async leave() {
+        await flow([{ el: this.root, keyframes: [{ opacity: 0, transform: 'scale(.96)' }], duration: 340, easing: EASE.in }]);
+        this.close();
+    }
+
+    close() {
+        this.active = false;
+        this.token = null;
+        this.destroyGame();
+        this.root.hidden = true;
+        this.root.style.opacity = '';
+        this.root.style.transform = '';
+        this.root.replaceChildren();
+        document.body.classList.remove('in-duel');
+    }
+
+    destroyGame() {
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        if (this.controls) { this.controls.destroy(); this.controls = null; }
+        if (this.resizeObs) { this.resizeObs.disconnect(); this.resizeObs = null; }
+        if (this.game) { try { this.game.destroy(); } catch (e) { console.error(e); } this.game = null; }
+        this.pauseEl = null;
+    }
+
+    // ------------------------------------------------------------------ loop
+    elapsed() {
+        if (!this.startAt) return 0;
+        if (this.paused) return this.pausedElapsed || 0;
+        return Math.max(0, this.conn.serverNow() - this.startAt);
+    }
+
+    loop() {
+        cancelAnimationFrame(this.raf);
+        let last = performance.now();
+        const frame = () => {
+            this.raf = requestAnimationFrame(frame);
+            const nowPerf = performance.now();
+            const dt = Math.min(50, nowPerf - last);
+            last = nowPerf;
+            if (!this.game) return;
+            this.tick(dt);
+        };
+        this.raf = requestAnimationFrame(frame);
+    }
+
+    tick(dt) {
+        const g = this.game;
+        const meta = this.G.meta;
+        const started = !!this.startAt && this.conn.serverNow() >= this.startAt;
+        const elapsed = this.elapsed();
+        g.elapsedMs = elapsed;
+        if (this.startAt) g.startAt = this.startAt;
+        let alpha = 1;
+
+        try {
+            if (meta.kind === 'solo') {
+                if (started && !this.paused && !this.ended) g.step(dt);
+                this.report(started);
+            } else if (meta.kind === 'realtime') {
+                const { snap, alpha: a } = this.net.sample(elapsed - consts.interpolationDelayMs);
+                alpha = a;
+                if (snap) g.applySnapshot(snap);
+            }
+        } catch (e) { console.error('duel frame failed', e); }
+
+        // draw
+        const ctx = this.ctx;
+        ctx.setTransform(this.pxScale, 0, 0, this.pxScale, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = this.colors.bg;
+        ctx.fillRect(0, 0, W, H);
+        if (this.flipped) { ctx.translate(W, H); ctx.rotate(Math.PI); }
+        const view = {
+            width: W, height: H, alpha, now: elapsed, serverNow: this.conn.serverNow(),
+            playerIndex: this.data.playerIndex, colors: this.colors, flipped: this.flipped, paused: this.paused
+        };
+        ctx.save();
+        try { g.render(ctx, view); } catch (e) { if (!this.renderErr) { this.renderErr = true; console.error('render failed', e); } }
+        ctx.restore();
+
+        // top bar: scores, time left, hud
+        for (const i of [0, 1]) {
+            const s = String(Math.round(Number(g.scores[i]) || 0));
+            if (this.scoreEls[i].textContent !== s) this.scoreEls[i].textContent = s;
+        }
+        const left = started ? Math.max(0, Math.ceil((this.cap - elapsed) / 1000)) : Math.ceil(this.cap / 1000);
+        const tl = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+        if (this.timeEl.textContent !== tl) this.timeEl.textContent = tl;
+        let hud = null;
+        try { hud = g.getHud(); } catch (e) { hud = null; }
+        hud = hud || this.serverHud || '';
+        if (elapsed > this.data.maxDurationMs && started) hud = hud || 'Overtime';
+        if (this.hudEl.textContent !== hud) this.hudEl.textContent = hud;
+    }
+
+    report(started) {
+        if (!started || this.ended) return;
+        const now = performance.now();
+        let p = null;
+        try { p = this.game.getProgress(); } catch (e) { p = null; }
+        if (!p) return;
+        const doneNow = !!p.done && !this.reportedDone;
+        if (now - this.lastReportAt < 250 && !doneNow) return;
+        this.lastReportAt = now;
+        if (doneNow) this.reportedDone = true;
+        if (!p.done) this.reportedDone = false;
+        this.conn.send(messageType.duelReport, { report: p });
+    }
+}

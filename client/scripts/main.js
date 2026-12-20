@@ -1,0 +1,721 @@
+// Entry: socket, screen switching, wiring (section 3).
+
+import { messageType } from '/shared/networkMessages.js';
+import { consts, apiUrls, LEVELS, storageKeys, texts, cleanName } from '/shared/constant.js';
+import { Deck } from '/shared/deck.js';
+import { Connection } from './connection.js';
+import { load, save, getCookie, setCookie } from './storage.js';
+import { initToasts, toast } from './ui/toast.js';
+import { flow, EASE, interrupt } from './ui/motion.js';
+import { CardTable, levelColor } from './ui/cardTable.js';
+import { PacksPanel } from './ui/packsPanel.js';
+import { LobbyModal } from './ui/lobbyModal.js';
+import { StealPopup } from './ui/stealPopup.js';
+import { QuestionView } from './ui/questionView.js';
+import { DuelScreen, loadRegistry, primeAudio } from './duel/duelScreen.js';
+
+// ---------------------------------------------------------------------------------------
+// elements (NetworkSync pattern: $ throws on a missing id)
+// ---------------------------------------------------------------------------------------
+const $ = (id) => {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`Missing element: #${id}`);
+    return node;
+};
+const doc = {
+    packsButton: $('packs-button'),
+    lobbyButton: $('lobby-button'),
+    table: $('table'),
+    intro: $('intro'),
+    slotA: $('slot-a'), slotB: $('slot-b'), slotC: $('slot-c'), slotD: $('slot-d'),
+    acceptButton: $('accept-button'),
+    banner: $('question-banner'), bannerRole: $('qb-role'), bannerSub: $('qb-sub'),
+    deck: $('deck'), deckHold: $('deck-hold'), deckLabel: $('deck-label'),
+    levelPicker: $('level-picker'), levelRows: $('level-rows'),
+    duel: $('duel'),
+    cardLayer: $('card-layer'),
+    scrim: $('scrim'), sidePanel: $('side-panel'), panelLobby: $('panel-lobby'), panelPlayers: $('panel-players'),
+    packGroups: $('pack-groups'), packsNote: $('packs-note'),
+    lobbyModal: $('lobby-modal'),
+    nameInput: $('name-input'), joinNameInput: $('join-name-input'), codeInput: $('code-input'),
+    singleButton: $('single-button'), createButton: $('create-button'), joinViewButton: $('join-view-button'),
+    joinButton: $('join-button'), joinBackButton: $('join-back-button'),
+    codeBox: $('code-box'), codeText: $('code-text'), playerList: $('player-list'),
+    startButton: $('start-button'), leaveButton: $('leave-button'),
+    stealPopup: $('steal-popup'), stealText: $('steal-text'), stealCard: $('steal-card'),
+    duelButton: $('duel-button'), nahButton: $('nah-button'),
+    waitingPopup: $('waiting-popup'), waitingText: $('waiting-text'), waitingCard: $('waiting-card'),
+    netBanner: $('net-banner'),
+    toastContainer: $('toast-container'), toastTemplate: $('toast-template'),
+    cardTemplate: $('card-template'), miniCardTemplate: $('mini-card-template'),
+    categoryTemplate: $('category-template'), packRowTemplate: $('pack-row-template'), levelRowTemplate: $('level-row-template')
+};
+
+initToasts(doc.toastContainer, doc.toastTemplate);
+
+// ---------------------------------------------------------------------------------------
+// state
+// ---------------------------------------------------------------------------------------
+const conn = new Connection();
+const state = {
+    packs: [],
+    level: [1, 2, 3].includes(load(storageKeys.level, 1)) ? load(storageKeys.level, 1) : 1,
+    active: new Set(),            // single player packs
+    collapsed: null,              // Set of collapsed category names
+    deck: null,                   // single player Deck
+    mode: 'single',               // 'single' | 'room'
+    room: null,                   // { code, phase, hostId, players, packIds, counts, isDebug }
+    question: null,               // { card, askerId, answererId, closedByMe, single }
+    pullPending: false,
+    inDuel: false,
+    queuedQuestion: null,
+    levelPickerOpen: false
+};
+
+const table = new CardTable({
+    layer: doc.cardLayer,
+    slots: { a: doc.slotA, b: doc.slotB, c: doc.slotC, d: doc.slotD },
+    deck: doc.deck, template: doc.cardTemplate, intro: doc.intro, holdBar: doc.deckHold
+});
+const qv = new QuestionView({ banner: doc.banner, role: doc.bannerRole, sub: doc.bannerSub, button: doc.acceptButton });
+const panel = new PacksPanel({
+    panel: doc.sidePanel, scrim: doc.scrim, button: doc.packsButton, groupsEl: doc.packGroups, note: doc.packsNote,
+    lobbySection: doc.panelLobby, playersEl: doc.panelPlayers,
+    categoryTemplate: doc.categoryTemplate, rowTemplate: doc.packRowTemplate,
+    onToggle: togglePacks, onCollapse: setCollapsed
+});
+const modal = new LobbyModal({
+    wrap: doc.lobbyModal,
+    views: {
+        menu: doc.lobbyModal.querySelector('[data-view="menu"]'),
+        room: doc.lobbyModal.querySelector('[data-view="room"]'),
+        join: doc.lobbyModal.querySelector('[data-view="join"]')
+    },
+    nameInputs: [doc.nameInput, doc.joinNameInput], codeInput: doc.codeInput,
+    codeBox: doc.codeBox, codeText: doc.codeText, playerList: doc.playerList,
+    startButton: doc.startButton, leaveButton: doc.leaveButton
+});
+const steal = new StealPopup({
+    stealWrap: doc.stealPopup, stealText: doc.stealText, stealCard: doc.stealCard,
+    duelButton: doc.duelButton, nahButton: doc.nahButton,
+    waitWrap: doc.waitingPopup, waitText: doc.waitingText, waitCard: doc.waitingCard,
+    miniTemplate: doc.miniCardTemplate,
+    onAnswer: (duel) => conn.send(messageType.stealAnswer, { duel })
+});
+const duel = new DuelScreen({ root: doc.duel, conn });
+
+// ---------------------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------------------
+const inRoom = () => state.mode === 'room' && !!state.room;
+const youId = () => conn.userId;
+const isHost = () => inRoom() && state.room.hostId === youId();
+const otherPlayer = () => (state.room ? state.room.players.find(p => p.id !== youId()) : null);
+const otherName = () => (otherPlayer() ? otherPlayer().name : 'the other player');
+const nameOf = (id) => {
+    const p = state.room && state.room.players.find(x => x.id === id);
+    return p ? p.name : 'Someone';
+};
+
+function counts() {
+    if (inRoom()) return state.room.counts || { 1: { left: 0, total: 0 }, 2: { left: 0, total: 0 }, 3: { left: 0, total: 0 } };
+    return state.deck ? state.deck.counts() : { 1: { left: 0, total: 0 }, 2: { left: 0, total: 0 }, 3: { left: 0, total: 0 } };
+}
+
+function activeIds() {
+    return inRoom() ? new Set(state.room.packIds) : state.active;
+}
+
+function setLevel(n, { quiet = false } = {}) {
+    if (![1, 2, 3].includes(n)) return;
+    state.level = n;
+    save(storageKeys.level, n);
+    document.documentElement.style.setProperty('--accent', levelColor(n));
+    updateDeckLabel();
+    if (state.levelPickerOpen) renderLevelRows();
+    if (!quiet) doc.deck.setAttribute('aria-label', `Deck, level ${n}. Tap to pull a card, hold to choose the level.`);
+}
+
+function updateDeckLabel() {
+    const c = counts()[state.level];
+    const L = LEVELS[state.level - 1];
+    doc.deckLabel.textContent = `Level ${L.n} · ${L.name} · ${texts.left(c ? c.left : 0)}`;
+}
+
+/** Can this player pull right now? */
+function canPull() {
+    if (state.inDuel || state.levelPickerOpen || modal.isOpen) return false;
+    if (!table.canPull()) return false;
+    if (inRoom()) {
+        const ph = state.room.phase;
+        if (ph === 'searching') return !state.pullPending;
+        if (ph === 'question') return !!(state.question && state.question.closedByMe) && !state.pullPending;
+        return false;
+    }
+    return !state.question;
+}
+
+function refreshDeck() {
+    let enabled;
+    if (inRoom()) {
+        const ph = state.room.phase;
+        enabled = ph === 'searching' || (ph === 'question' && !!(state.question && state.question.closedByMe));
+    } else enabled = !state.question;
+    table.setDeckEnabled(enabled);
+    updateDeckLabel();
+}
+
+/** Puts the Accept / Close button in the right state for what is on the table. */
+function refreshAction() {
+    if (state.question && !state.question.closedByMe) {
+        const q = state.question;
+        const role = q.single ? 'single' : (q.askerId === youId() ? 'asking' : 'answering');
+        qv.set('question', { role, otherName: otherName() });
+        return;
+    }
+    const held = table.held();
+    if (!held) { qv.set('idle'); return; }
+    if (inRoom() && state.room.phase === 'question') {
+        qv.set('blocked', { label: `Waiting for ${otherName()}…` });
+        return;
+    }
+    if (inRoom() && state.room.phase !== 'searching') { qv.set('idle'); return; }
+    qv.set('accept');
+}
+
+// ---------------------------------------------------------------------------------------
+// packs
+// ---------------------------------------------------------------------------------------
+async function fetchPacks() {
+    try {
+        const res = await fetch(apiUrls.getPacks, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const list = await res.json();
+        state.packs = Array.isArray(list) ? list : [];
+    } catch (err) {
+        console.error('packs', err);
+        toast('Could not load the card packs. Check your connection.', 'error');
+    }
+    if (!state.packs.length) toast(texts.noPacksOnServer, 'info');
+}
+
+function initSingleDeck() {
+    const known = new Set(state.packs.map(p => p.id));
+    const stored = load(storageKeys.active, null);
+    let ids = Array.isArray(stored) ? stored.filter(id => known.has(id)) : state.packs.filter(p => p.core).map(p => p.id);
+    if (Array.isArray(stored) && stored.length && !ids.length) ids = state.packs.filter(p => p.core).map(p => p.id);
+    state.active = new Set(ids);
+    state.deck = new Deck(state.packs, [...state.active]);
+}
+
+function initCollapsed() {
+    const stored = load(storageKeys.collapsed, null);
+    if (Array.isArray(stored)) { state.collapsed = new Set(stored); return; }
+    // first category open, the others closed
+    const cats = [...new Set(state.packs.map(p => p.category))];
+    state.collapsed = new Set(cats.slice(1));
+}
+
+function setCollapsed(category, collapsed) {
+    if (collapsed) state.collapsed.add(category); else state.collapsed.delete(category);
+    save(storageKeys.collapsed, [...state.collapsed]);
+}
+
+function renderPanel() {
+    panel.render({ packs: state.packs, active: activeIds(), collapsed: state.collapsed, readOnly: inRoom() && !isHost() });
+    panel.setPlayers(inRoom() ? state.room.players : null, youId());
+}
+
+function togglePacks(ids, on) {
+    if (inRoom()) {
+        if (!isHost()) { toast('The host picks the packs.', 'info'); return; }
+        const next = new Set(state.room.packIds);
+        for (const id of ids) on ? next.add(id) : next.delete(id);
+        conn.send(messageType.setPacks, { packIds: [...next] });
+        return;
+    }
+    for (const id of ids) on ? state.active.add(id) : state.active.delete(id);
+    save(storageKeys.active, [...state.active]);
+    state.deck.setActive([...state.active]);
+    renderPanel();
+    updateDeckLabel();
+    if (!state.active.size) toast(texts.noActivePacks, 'info');
+}
+
+// ---------------------------------------------------------------------------------------
+// pulling, accepting, closing
+// ---------------------------------------------------------------------------------------
+function pull() {
+    if (!canPull()) return;
+    if (inRoom()) {
+        state.pullPending = true;
+        conn.send(messageType.pull, { level: state.level });
+        return;
+    }
+    const res = state.deck.pull(state.level);
+    if (!res.ok) {
+        toast(res.error === 'noActivePacks' ? texts.noActivePacks : texts.levelEmpty(state.level), 'info');
+        return;
+    }
+    if (res.reshuffled) toast(texts.reshuffled(state.level), 'info');
+    table.pull(res.card);
+    refreshAction();
+    updateDeckLabel();
+}
+
+function onActionButton() {
+    if (qv.mode === 'question') return closeQuestion();
+    if (qv.mode !== 'accept') return;
+    const held = table.held();
+    if (!held) return;
+    if (inRoom()) {
+        conn.send(messageType.accept, { cardId: held.id });
+        return;
+    }
+    state.question = { card: held, single: true, closedByMe: false };
+    refreshAction();
+    refreshDeck();
+}
+
+function closeQuestion() {
+    if (!state.question) return;
+    table.closeQuestion();
+    if (inRoom()) {
+        state.question.closedByMe = true;
+        conn.send(messageType.closeQuestion, {});
+    } else {
+        state.question = null;
+    }
+    refreshAction();
+    refreshDeck();
+}
+
+function openQuestion({ card, askerId, answererId }) {
+    steal.hide();
+    state.room.phase = 'question';
+    state.question = { card, askerId, answererId, closedByMe: false };
+    table.presentInA(card);
+    refreshAction();
+    refreshDeck();
+}
+
+// ---------------------------------------------------------------------------------------
+// level picker (5.4)
+// ---------------------------------------------------------------------------------------
+function renderLevelRows() {
+    const c = counts();
+    doc.levelRows.replaceChildren();
+    for (const L of LEVELS) {
+        const row = doc.levelRowTemplate.content.firstElementChild.cloneNode(true);
+        row.style.setProperty('--lvl', L.color);
+        row.querySelector('.level-num').textContent = String(L.n);
+        row.querySelector('.level-name').textContent = L.name;
+        row.querySelector('.level-blurb').textContent = L.blurb;
+        row.querySelector('.level-left').textContent = texts.left(c[L.n] ? c[L.n].left : 0);
+        row.setAttribute('aria-pressed', String(L.n === state.level));
+        row.addEventListener('click', () => { setLevel(L.n); closeLevelPicker(); });
+        doc.levelRows.appendChild(row);
+    }
+}
+
+function openLevelPicker() {
+    if (state.levelPickerOpen || state.inDuel) return;
+    state.levelPickerOpen = true;
+    renderLevelRows();
+    doc.levelPicker.hidden = false;
+    flow([[
+        { el: doc.levelPicker, keyframes: [{ opacity: 0, transform: 'translateY(28px)' }, { opacity: 1, transform: 'none' }], duration: 340, easing: EASE.out },
+        { el: doc.cardLayer, keyframes: [{ opacity: 0 }], duration: 220, easing: EASE.in }
+    ]]);
+    const current = doc.levelRows.children[state.level - 1];
+    if (current) current.focus({ preventScroll: true });
+}
+
+function closeLevelPicker() {
+    if (!state.levelPickerOpen) return;
+    state.levelPickerOpen = false;
+    flow([[
+        { el: doc.levelPicker, keyframes: [{ opacity: 0, transform: 'translateY(40px)' }], duration: 340, easing: EASE.in },
+        { el: doc.cardLayer, keyframes: [{ opacity: 1 }], duration: 340, easing: EASE.out, offset: 120 }
+    ]]).then(() => { if (!state.levelPickerOpen) doc.levelPicker.hidden = true; });
+    doc.deck.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------------------
+// modes
+// ---------------------------------------------------------------------------------------
+function resetTable() {
+    table.reset();
+    state.question = null;
+    state.pullPending = false;
+    qv.set('idle');
+    refreshDeck();
+}
+
+/** Back to single player: leaves networking, fresh deck and table. */
+async function goSingle({ refetch = false } = {}) {
+    if (state.inDuel) { duel.close(); state.inDuel = false; doc.cardLayer.classList.remove('hidden'); }
+    steal.hide();
+    conn.close();
+    state.mode = 'single';
+    state.room = null;
+    state.queuedQuestion = null;
+    if (refetch) { await fetchPacks(); }
+    initSingleDeck();
+    resetTable();
+    renderPanel();
+    doc.packsButton.disabled = doc.lobbyButton.disabled = false;
+}
+
+function connectedName() {
+    const name = cleanName(modal.nameValue());
+    if (!name) {
+        modal.markNameInvalid();
+        toast('Pick a name of 1 to 20 characters.', 'error');
+        return null;
+    }
+    setCookie(consts.nameCookie, name);
+    return name;
+}
+
+async function ensureConnected(name) {
+    if (conn.isOpen() && conn.userId && conn.name !== name) {
+        if (inRoom()) conn.send(messageType.leaveRoom, {});
+        conn.close();
+    }
+    conn.wanted = true;
+    await conn.hello(name);
+}
+
+async function createRoom() {
+    const name = connectedName();
+    if (!name) return;
+    doc.createButton.disabled = true;
+    try {
+        await ensureConnected(name);
+        conn.send(messageType.createRoom, { packIds: [...state.active] });
+    } catch (err) {
+        toast(err.message || 'Cannot reach the server.', 'error');
+        conn.wanted = false;
+    } finally {
+        doc.createButton.disabled = false;
+    }
+}
+
+async function joinRoom() {
+    const name = connectedName();
+    if (!name) return;
+    const code = doc.codeInput.value.toUpperCase().replace(/\s+/g, '');
+    if (code.length !== consts.roomCodeLength) {
+        doc.codeInput.classList.add('invalid');
+        toast(`A room code has ${consts.roomCodeLength} characters.`, 'error');
+        return;
+    }
+    doc.codeInput.classList.remove('invalid');
+    doc.joinButton.disabled = true;
+    try {
+        await ensureConnected(name);
+        conn.send(messageType.joinRoom, { code });
+    } catch (err) {
+        toast(err.message || 'Cannot reach the server.', 'error');
+    } finally {
+        doc.joinButton.disabled = false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// server messages
+// ---------------------------------------------------------------------------------------
+conn.on(messageType.roomState, (s) => {
+    const prev = state.room;
+    const fresh = !prev || prev.code !== s.code || state.mode !== 'room';
+    state.mode = 'room';
+    state.room = { code: s.code, phase: s.phase, hostId: s.hostId, players: s.players, packIds: s.packIds, counts: s.counts, isDebug: s.isDebug };
+    state.pullPending = false;
+    modal.setRoom({ code: s.code, players: s.players, hostId: s.hostId, youId: youId() });
+    renderPanel();
+
+    if (s.phase === 'lobby') {
+        if (state.inDuel) { duel.close(); state.inDuel = false; doc.cardLayer.classList.remove('hidden'); }
+        steal.hide();
+        if (fresh || (prev && prev.phase !== 'lobby')) resetTable();
+        if (!s.isDebug) modal.open('room');
+        refreshDeck();
+        return;
+    }
+
+    // a game is running: close the lobby and redraw everything from the snapshot
+    modal.close();
+    loadRegistry().catch(() => { });   // prefetch the minigames
+    if (prev && prev.phase === 'lobby' && s.phase === 'searching') {
+        resetTable();
+        return;
+    }
+    const q = s.question;
+    state.question = q ? { card: q.card, askerId: q.askerId, answererId: q.answererId, closedByMe: q.closed.includes(youId()) } : null;
+    const showQ = q && !state.question.closedByMe;
+    table.restore({
+        a: showQ ? q.card : s.you.heldCard,
+        history: s.you.history,
+        hiddenHeld: showQ && s.you.heldCard && s.you.heldCard.id !== q.card.id ? s.you.heldCard : null
+    });
+    if (!s.you.heldCard && !showQ && !s.you.history.length) table.showIntro();
+    steal.hide();
+    if (s.offer) {
+        if (s.offer.targetId === youId()) steal.showOffer({ fromName: s.offer.chooserName, card: s.offer.card });
+        else {
+            if (!s.you.heldCard) table.restore({ a: s.offer.card, history: s.you.history });
+            steal.showWaiting({ toName: s.offer.targetName, card: s.offer.card });
+        }
+    }
+    if (s.duel && s.duel.intro) {
+        state.inDuel = true;
+        doc.cardLayer.classList.add('hidden');
+        doc.packsButton.disabled = doc.lobbyButton.disabled = true;
+        duel.intro(s.duel.intro, { resume: s.duel });
+    } else if (state.inDuel) {
+        duel.close();
+        state.inDuel = false;
+        doc.cardLayer.classList.remove('hidden');
+        doc.packsButton.disabled = doc.lobbyButton.disabled = false;
+    }
+    refreshAction();
+    refreshDeck();
+});
+
+conn.on(messageType.players, ({ players }) => {
+    if (!state.room) return;
+    const before = state.room.players.length;
+    state.room.players = players;
+    modal.setRoom({ code: state.room.code, players, hostId: state.room.hostId, youId: youId() });
+    renderPanel();
+    if (state.room.phase === 'lobby' && players.length > before && isHost()) {
+        const joined = players.find(p => p.id !== youId());
+        if (joined) toast(`${joined.name} joined.`, 'success');
+    }
+});
+
+conn.on(messageType.counts, ({ counts: c, packIds }) => {
+    if (!state.room) return;
+    state.room.counts = c;
+    if (Array.isArray(packIds)) state.room.packIds = packIds;
+    renderPanel();
+    updateDeckLabel();
+    if (state.levelPickerOpen) renderLevelRows();
+});
+
+conn.on(messageType.cardPulled, ({ card, counts: c }) => {
+    state.pullPending = false;
+    if (!state.room) return;
+    state.room.counts = c;
+    table.pull(card);
+    refreshAction();
+    updateDeckLabel();
+});
+
+conn.on(messageType.reshuffled, ({ level }) => toast(texts.reshuffled(level), 'info'));
+
+conn.on(messageType.stealOffer, ({ fromName, card }) => {
+    if (!state.room) return;
+    state.room.phase = 'offer';
+    if (panel.isOpen) panel.close();
+    if (state.levelPickerOpen) closeLevelPicker();
+    steal.showOffer({ fromName, card });
+    refreshAction();
+    refreshDeck();
+});
+
+conn.on(messageType.offerSent, ({ toName, card }) => {
+    if (!state.room) return;
+    state.room.phase = 'offer';
+    steal.showWaiting({ toName, card });
+    refreshAction();
+    refreshDeck();
+});
+
+conn.on(messageType.questionOpen, (data) => {
+    if (!state.room) return;
+    if (state.inDuel) { state.queuedQuestion = data; return; }
+    openQuestion(data);
+});
+
+conn.on(messageType.questionClosed, ({ byId, bothClosed }) => {
+    if (!state.room) return;
+    if (byId === youId() && state.question) state.question.closedByMe = true;
+    if (bothClosed) {
+        state.room.phase = 'searching';
+        state.question = null;
+    }
+    refreshAction();
+    refreshDeck();
+});
+
+conn.on(messageType.duelIntro, (data) => {
+    state.inDuel = true;
+    if (panel.isOpen) panel.close();
+    if (state.levelPickerOpen) closeLevelPicker();
+    modal.close();
+    doc.packsButton.disabled = doc.lobbyButton.disabled = true;
+    steal.hide({ toDuel: true });
+    flow([{ el: doc.cardLayer, keyframes: [{ opacity: 0 }], duration: 260, easing: EASE.in }])
+        .then(() => { if (state.inDuel) doc.cardLayer.classList.add('hidden'); });
+    if (state.room) state.room.phase = 'duel';
+    refreshAction();
+    duel.intro(data);
+});
+
+conn.on(messageType.duelStart, ({ startAt }) => duel.start(startAt));
+conn.on(messageType.duelState, (d) => duel.onState(d));
+conn.on(messageType.duelPaused, (d) => duel.onPaused(d));
+conn.on(messageType.duelResumed, (d) => duel.onResumed(d));
+
+conn.on(messageType.duelEnd, async ({ winnerId, winnerName, reason }) => {
+    const me = duel.data ? duel.data.playerIndex : 0;
+    const winnerIndex = winnerId === youId() ? me : (me === 0 ? 1 : 0);
+    const names = duel.data ? duel.data.playerNames : [];
+    const loserName = names[winnerIndex === 0 ? 1 : 0] || otherName();
+    await duel.showResult({ winnerName, winnerIndex, reason, loserName });
+    // flow back: the table fades in while the duel screen leaves (overlapping)
+    doc.cardLayer.classList.remove('hidden');
+    interrupt(doc.cardLayer);
+    flow([{ el: doc.cardLayer, keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: 380, easing: EASE.out, offset: 140 }]);
+    await duel.leave();
+    state.inDuel = false;
+    doc.packsButton.disabled = doc.lobbyButton.disabled = false;
+    const q = state.queuedQuestion;
+    state.queuedQuestion = null;
+    if (q && state.room) openQuestion(q);
+});
+
+conn.on(messageType.leftRoom, ({ reason }) => {
+    const wasRoom = inRoom();
+    modal.close();
+    goSingle();
+    if (reason) toast(reason, reason.startsWith('Debug') || reason.startsWith('You') ? 'info' : 'error');
+    else if (wasRoom) toast('The room has closed.', 'info');
+});
+
+conn.on(messageType.error, ({ message, kind }) => {
+    state.pullPending = false;
+    if (message) toast(message, kind || 'error');
+});
+
+conn.onStatus((s) => {
+    doc.netBanner.hidden = s !== 'reconnecting';
+    if (s === 'expired') {
+        toast('The connection to your room was lost for too long.', 'error');
+        goSingle();
+    }
+});
+
+// ---------------------------------------------------------------------------------------
+// UI events
+// ---------------------------------------------------------------------------------------
+table.bindDeck({ onTap: pull, onHold: openLevelPicker, holdMs: consts.holdToPickMs });
+doc.acceptButton.addEventListener('click', onActionButton);
+doc.lobbyButton.addEventListener('click', () => {
+    if (panel.isOpen) panel.close();
+    modal.open(inRoom() && state.room.phase === 'lobby' ? 'room' : 'menu');
+});
+doc.singleButton.addEventListener('click', async () => {
+    if (inRoom()) conn.send(messageType.leaveRoom, {});
+    modal.close();
+    await goSingle({ refetch: true });
+    renderPanel();
+    updateDeckLabel();
+});
+doc.createButton.addEventListener('click', createRoom);
+doc.joinViewButton.addEventListener('click', () => modal.showView('join'));
+doc.joinBackButton.addEventListener('click', () => modal.showView('menu'));
+doc.joinButton.addEventListener('click', joinRoom);
+doc.codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinRoom(); });
+doc.startButton.addEventListener('click', () => conn.send(messageType.startGame, {}));
+doc.leaveButton.addEventListener('click', () => {
+    conn.send(messageType.leaveRoom, {});
+    modal.showView('menu');
+});
+doc.codeBox.addEventListener('click', async () => {
+    const code = doc.codeText.textContent;
+    try {
+        await navigator.clipboard.writeText(code);
+        toast('Copied', 'success');
+    } catch (e) {
+        const range = document.createRange();
+        range.selectNodeContents(doc.codeText);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        toast('Press copy to copy the code.', 'info');
+    }
+});
+
+// first user gesture: allow audio for duels (autoplay rules)
+window.addEventListener('pointerdown', primeAudio, { once: true, capture: true });
+window.addEventListener('keydown', primeAudio, { once: true, capture: true });
+
+// keyboard (13)
+window.addEventListener('keydown', (e) => {
+    if (state.inDuel) return;                         // duel controls own the keyboard; Escape never closes a duel
+    const t = e.target;
+    const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+    if (e.key === 'Escape') {
+        if (!doc.stealPopup.hidden && steal.current === 'steal') return;   // the offer must be answered
+        if (state.levelPickerOpen) { closeLevelPicker(); return; }
+        if (modal.isOpen) { modal.close(); return; }
+        if (panel.isOpen) { panel.close(); return; }
+        return;
+    }
+    if (typing || modal.isOpen || steal.current || e.ctrlKey || e.metaKey || e.altKey) return;
+    const onButton = t && (t.tagName === 'BUTTON' || t.getAttribute('role') === 'button' || t.getAttribute('role') === 'switch');
+    if (e.code === 'Space' && !onButton) { e.preventDefault(); pull(); return; }
+    if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+        setLevel(Number(e.code.slice(-1)));
+        if (state.levelPickerOpen) closeLevelPicker();
+        return;
+    }
+    if (e.code === 'KeyL') { state.levelPickerOpen ? closeLevelPicker() : openLevelPicker(); return; }
+    if (e.key === 'Enter' && !onButton && !doc.acceptButton.hidden && !doc.acceptButton.disabled) {
+        e.preventDefault();
+        onActionButton();
+    }
+});
+
+// ---------------------------------------------------------------------------------------
+// start
+// ---------------------------------------------------------------------------------------
+async function boot() {
+    setLevel(state.level, { quiet: true });
+    modal.setName(getCookie(consts.nameCookie) || '');
+    await fetchPacks();
+    initSingleDeck();
+    initCollapsed();
+    renderPanel();
+    refreshDeck();
+    qv.set('idle');
+
+    const params = new URLSearchParams(location.search);
+    const debugId = params.get('duel');
+    if (debugId) {
+        // /?duel=<id> with DEBUG_DUELS=1: a duel against the bot (12.4 step 7)
+        try {
+            const name = cleanName(getCookie(consts.nameCookie) || '') || 'Tester';
+            conn.wanted = true;
+            await conn.hello(name);
+            conn.send(messageType.debugDuel, { gameId: debugId });
+        } catch (err) {
+            toast(err.message || 'Cannot reach the server.', 'error');
+        }
+        return;
+    }
+    if (conn.resumeToken) {
+        conn.wanted = true;
+        try {
+            await conn.resume();
+        } catch (err) {
+            conn.wanted = false;
+            conn.close();
+        }
+    }
+}
+
+boot();

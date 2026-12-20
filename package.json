@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "nodemon server/index.js",
+    "debug": "nodemon server/index.js --debug-duels",
     "test:games": "node tools/simulateGames.js"
   },
   "engines": {
@@ -24,8 +25,14 @@
     "nodemon": "^3.1.14"
   },
   "nodemonConfig": {
-    "watch": ["server", "shared"],
-    "ignore": ["shared/packs.json", "shared/minigameFiles/**"],
+    "watch": [
+      "server",
+      "shared"
+    ],
+    "ignore": [
+      "shared/packs.json",
+      "shared/minigameFiles/**"
+    ],
     "ext": "js,json"
   }
 }

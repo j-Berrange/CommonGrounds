@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "cg-debug", "runtimeExecutable": "node", "runtimeArgs": ["server/index.js", "--debug-duels"], "port": 3000 }
+  ]
+}

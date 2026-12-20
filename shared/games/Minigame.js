@@ -51,6 +51,27 @@
 //     grid     { id, x, y }
 //   The server must treat every input as untrusted: check id, types, ranges and rates.
 //
+// CONTROL DECLARATIONS (meta.controls), built for touch and keyboard/mouse by controls.js
+//   { type: "pointer", id }        touch: press and drag on the arena (down=true, release sends
+//                                  down=false). Mouse: every move is sent, down = button held.
+//   { type: "drag", id }           press, move, release on the arena (touch or mouse).
+//   { type: "joystick", id, side: "left"|"right", keys: "wasd"|"arrows"|"both"|"none" }
+//                                  on-screen stick in the controls strip under the arena.
+//                                  keys default: "both" for a left stick, "none" for a right one.
+//   { type: "button", id, label, keys: ["Space", "KeyK", "Mouse0", ...] }
+//                                  on-screen button in the controls strip; key codes are
+//                                  KeyboardEvent.code values; "Mouse0" = left click on the arena.
+//   { type: "swipe", id, keys: "arrows" }   swipe on the arena; arrow keys and WASD on keyboard.
+//   { type: "tap", id, keys: ["Space"] }    tap/click anywhere on the arena, or the keys.
+//   { type: "lanes", id, count, keys: ["KeyD", ...] }   the arena split into `count` vertical
+//                                  lanes; touch/click a lane, or keys[i] for lane i. Sends
+//                                  down=true on press and down=false on release (hold notes).
+//   { type: "grid", id }           a tap/click at a point of the arena.
+//   Any control may add  devices: "touch" | "desktop"  (default: both) to exist on one kind of
+//   device only, e.g. a right aim stick on touch, and a pointer aim + Mouse0 button on desktop.
+//   The device kind comes from matchMedia('(pointer: coarse)'); the intro screen shows
+//   meta.howTo.touch or meta.howTo.keys to match.
+//
 // RENDER
 //   render(ctx, view) draws the whole 540 x 960 arena in canonical coordinates; the framework
 //   already rotated the context for player 1 in twoEnded games (view.flipped = true). Use

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f4f1ea">
+    <title>Common Grounds</title>
+    <script type="importmap">
+        {
+            "imports": {
+                "@dimforge/rapier2d-deterministic-compat": "/vendor/rapier.mjs"
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="/style/style.css">
+    <script type="module" src="/scripts/main.js"></script>
+</head>
+
+<body>
+    <div id="app">
+        <!-- 5.1 Header -->
+        <header class="topbar">
+            <h1 class="wordmark">Common <span>Grounds</span></h1>
+            <div class="top-actions">
+                <button id="packs-button" class="pill" type="button" aria-expanded="false" aria-controls="side-panel">Packs</button>
+                <button id="lobby-button" class="pill" type="button" aria-haspopup="dialog">New Grounds</button>
+            </div>
+        </header>
+
+        <!-- 5.2 / 5.3 / 5.8 Card table -->
+        <main id="table" class="screen">
+            <div class="history" aria-label="Last pulled cards">
+                <div class="slot slot-mini" id="slot-d" aria-hidden="true"></div>
+                <div class="slot slot-mini" id="slot-c" aria-hidden="true"></div>
+                <div class="slot slot-mini" id="slot-b" aria-hidden="true"></div>
+            </div>
+
+            <div class="stage">
+                <div class="intro" id="intro">
+                    <p class="intro-text">Pull first card</p>
+                    <svg class="intro-arrow" id="intro-arrow" viewBox="0 0 40 64" aria-hidden="true">
+                        <path d="M20 4 V56 M6 42 L20 58 L34 42" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <div class="question-banner" id="question-banner" hidden>
+                    <p class="qb-role" id="qb-role">You are asking</p>
+                    <p class="qb-sub" id="qb-sub"></p>
+                </div>
+                <div class="slot slot-a" id="slot-a" aria-hidden="true"></div>
+                <div class="table-actions">
+                    <button id="accept-button" class="action-btn" type="button" hidden>Accept</button>
+                </div>
+            </div>
+
+            <div class="deck-area">
+                <p class="deck-label" id="deck-label"></p>
+                <div class="deck" id="deck" role="button" tabindex="0" aria-label="Deck. Tap to pull a card, hold to choose the level.">
+                    <div class="deck-card"></div>
+                    <div class="deck-card"></div>
+                    <div class="deck-card"></div>
+                    <div class="deck-card"></div>
+                    <div class="deck-hold" id="deck-hold" aria-hidden="true"></div>
+                </div>
+            </div>
+        </main>
+
+        <!-- 5.4 Level picker -->
+        <section id="level-picker" class="screen level-picker" hidden aria-label="Choose a level">
+            <div class="level-rows" id="level-rows"></div>
+        </section>
+
+        <!-- 11 Duel -->
+        <section id="duel" class="screen duel" hidden aria-label="Duel"></section>
+    </div>
+
+    <!-- card layer: every card on the table lives here so it can move freely between slots -->
+    <div id="card-layer" class="card-layer" aria-live="polite"></div>
+
+    <!-- 5.6 Side panel -->
+    <div id="scrim" class="scrim" hidden></div>
+    <aside id="side-panel" class="side-panel" aria-label="Lobby and packs" hidden>
+        <section class="panel-section" id="panel-lobby" hidden>
+            <h2 class="panel-title">Lobby</h2>
+            <ul class="panel-players" id="panel-players"></ul>
+        </section>
+        <section class="panel-section">
+            <h2 class="panel-title">Packs</h2>
+            <p class="panel-note" id="packs-note" hidden>The host picks the packs.</p>
+            <div id="pack-groups"></div>
+        </section>
+    </aside>
+
+    <!-- 5.7 Lobby modal -->
+    <div id="lobby-modal" class="modal-wrap" hidden>
+        <div class="modal-scrim" data-close></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="lobby-title">
+            <div class="modal-head">
+                <h2 id="lobby-title">Common Grounds</h2>
+                <button class="icon-btn" type="button" data-close aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-views">
+                <div class="modal-view" data-view="menu">
+                    <label class="field-label" for="name-input">Your name</label>
+                    <input id="name-input" class="field" type="text" maxlength="20" autocomplete="nickname" placeholder="type here" spellcheck="false">
+                    <button class="block-btn" type="button" id="single-button">Single player</button>
+                    <button class="block-btn" type="button" id="create-button">Create Room</button>
+                    <button class="block-btn" type="button" id="join-view-button">Join Room</button>
+                </div>
+                <div class="modal-view" data-view="room" hidden>
+                    <button class="code-box" type="button" id="code-box" aria-label="Room code, tap to copy">
+                        <span id="code-text">------</span>
+                        <small>Tap to copy</small>
+                    </button>
+                    <h3 class="list-title">Player list</h3>
+                    <ul class="player-list" id="player-list"></ul>
+                    <button class="block-btn solid" type="button" id="start-button" disabled>Start</button>
+                    <button class="text-btn" type="button" id="leave-button">Leave room</button>
+                </div>
+                <div class="modal-view" data-view="join" hidden>
+                    <label class="field-label" for="join-name-input">Your name</label>
+                    <input id="join-name-input" class="field" type="text" maxlength="20" autocomplete="nickname" placeholder="type here" spellcheck="false">
+                    <label class="field-label" for="code-input">Room code</label>
+                    <input id="code-input" class="field code-field" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="type here">
+                    <button class="block-btn solid" type="button" id="join-button">Join</button>
+                    <button class="text-btn" type="button" id="join-back-button">Back</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 5.5 STEAL? popup -->
+    <div id="steal-popup" class="modal-wrap" hidden>
+        <div class="modal-scrim"></div>
+        <div class="modal steal" role="dialog" aria-modal="true" aria-labelledby="steal-title">
+            <div class="steal-title" id="steal-title">STEAL ?</div>
+            <p class="steal-text" id="steal-text"></p>
+            <div class="mini-card" id="steal-card"></div>
+            <div class="steal-actions">
+                <button class="block-btn solid accent" type="button" id="duel-button">Duel!!!</button>
+                <button class="block-btn" type="button" id="nah-button">Nah</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- chooser's waiting card -->
+    <div id="waiting-popup" class="modal-wrap" hidden>
+        <div class="modal-scrim light"></div>
+        <div class="modal waiting" role="status" aria-live="polite">
+            <p class="waiting-text" id="waiting-text"></p>
+            <div class="mini-card" id="waiting-card"></div>
+        </div>
+    </div>
+
+    <!-- connection banner -->
+    <div id="net-banner" class="net-banner" hidden role="status">Reconnecting…</div>
+
+    <!-- 5.10 Toasts -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Templates -->
+    <template id="toast-template">
+        <div class="toast" role="status">
+            <span class="toast-icon" aria-hidden="true"></span>
+            <p class="toast-msg"></p>
+            <button class="toast-close" type="button" aria-label="Dismiss">&times;</button>
+            <span class="toast-progress" aria-hidden="true"></span>
+        </div>
+    </template>
+
+    <template id="card-template">
+        <div class="card">
+            <div class="card-inner">
+                <div class="card-face card-front">
+                    <div class="card-top">
+                        <span class="card-level"></span>
+                        <span class="card-pack"><i class="dot"></i><span class="card-pack-name"></span></span>
+                    </div>
+                    <p class="card-text"></p>
+                    <div class="card-bottom"><span class="card-wild">★ Wild card</span></div>
+                </div>
+                <div class="card-face card-back"><span>Common<br>Grounds</span></div>
+            </div>
+        </div>
+    </template>
+
+    <template id="mini-card-template">
+        <div class="mini-card-inner">
+            <div class="card-top">
+                <span class="card-level"></span>
+                <span class="card-pack"><i class="dot"></i><span class="card-pack-name"></span></span>
+            </div>
+            <p class="mini-card-text"></p>
+        </div>
+    </template>
+
+    <template id="category-template">
+        <div class="pack-group">
+            <div class="pack-group-head">
+                <button class="pack-group-toggle" type="button" aria-expanded="true">
+                    <span class="sign" aria-hidden="true">–</span>
+                    <span class="pack-group-name"></span>
+                </button>
+                <button class="pill small all-toggle" type="button" hidden>All on</button>
+            </div>
+            <ul class="pack-list"></ul>
+        </div>
+    </template>
+
+    <template id="pack-row-template">
+        <li class="pack-row">
+            <i class="dot"></i>
+            <div class="pack-info">
+                <span class="pack-name"></span>
+                <span class="pack-meta"></span>
+            </div>
+            <button class="switch" type="button" role="switch" aria-pressed="false"><span class="knob"></span></button>
+        </li>
+    </template>
+
+    <template id="level-row-template">
+        <button class="level-row" type="button" aria-pressed="false">
+            <span class="level-num"></span>
+            <span class="level-body">
+                <span class="level-name"></span>
+                <span class="level-blurb"></span>
+                <span class="level-left"></span>
+            </span>
+        </button>
+    </template>
+</body>
+</html>
