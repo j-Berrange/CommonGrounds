@@ -424,7 +424,7 @@ export class PianoTiles extends Minigame {
         ctx.fillRect(0, HIT_Y - 3, W, 6);
         for (let l = 0; l < LANES; l++) {
             roundRect(ctx, l * LANE_W + 6, HIT_Y + 24, LANE_W - 12, 76, 16, this.down[l] ? mine : colors.card, colors.ink, 3);
-            text(ctx, view, KEY_LABELS[l], l * LANE_W + LANE_W / 2, HIT_Y + 62, { size: 34, color: this.down[l] ? colors.card : colors.muted });
+            if (!view.touch) text(ctx, view, KEY_LABELS[l], l * LANE_W + LANE_W / 2, HIT_Y + 62, { size: 34, color: this.down[l] ? colors.card : colors.muted });
         }
 
         // hit flashes

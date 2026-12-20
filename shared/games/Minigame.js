@@ -76,8 +76,9 @@
 //   render(ctx, view) draws the whole 540 x 960 arena in canonical coordinates; the framework
 //   already rotated the context for player 1 in twoEnded games (view.flipped = true). Use
 //   util/draw.js text() so text stays upright. view.colors: bg, ink, muted, line, card, panel,
-//   p1, p2, accent. The top bar (names, scores from this.scores, time left, getHud()) is drawn
-//   by the framework, not by the game.
+//   p1, p2, accent. view.touch is true on touch devices (pointer: coarse): use it to leave out
+//   keyboard hints there. The top bar (names, scores from this.scores, time left, getHud()) is
+//   drawn by the framework, not by the game.
 //
 // ASSETS (client)
 //   loadAssets(api): api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>";
@@ -206,7 +207,7 @@ export class Minigame {
     // ---- client only ----
     /** api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>" */
     async loadAssets(api) { }
-    /** view: { width: 540, height: 960, alpha, now, serverNow, playerIndex, colors, flipped, paused } */
+    /** view: { width: 540, height: 960, alpha, now, serverNow, playerIndex, colors, flipped, paused, touch } */
     render(ctx, view) { }
     /** Free physics worlds, audio, timers. */
     destroy() { }

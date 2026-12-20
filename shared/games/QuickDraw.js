@@ -158,7 +158,8 @@ export class QuickDraw extends Minigame {
     render(ctx, view) {
         const { width: W, height: H, colors, now } = view;
         const me = view.playerIndex ?? 0, other = me === 0 ? 1 : 0;
-        const showDraw = (this.phase === 'wait' || this.phase === 'draw') && now >= this.drawAt;
+        // round 0 = no snapshot yet (countdown): drawAt is still 0 then, so never show DRAW! before round 1
+        const showDraw = this.round >= 1 && (this.phase === 'wait' || this.phase === 'draw') && now >= this.drawAt;
 
         if (showDraw && this.shownRound !== this.round) {
             this.shownRound = this.round;

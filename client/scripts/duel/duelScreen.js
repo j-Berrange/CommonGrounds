@@ -96,7 +96,9 @@ export class DuelScreen {
 
     fit() {
         if (!this.arena) return;
-        const box = this.arena.getBoundingClientRect();
+        // layout size, not getBoundingClientRect(): the screen's entrance animation scales it to .94,
+        // and a ResizeObserver does not fire again when that transform ends
+        const box = { width: this.arena.clientWidth, height: this.arena.clientHeight };
         const scale = Math.max(0.1, Math.min(box.width / W, box.height / H));
         const cw = W * scale, ch = H * scale;
         const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -133,7 +135,7 @@ export class DuelScreen {
         }
 
         // intro card
-        const touch = isTouchDevice();
+        const touch = this.touch = isTouchDevice();
         const o = this.overlay;
         o.className = 'duel-overlay';
         o.replaceChildren(
@@ -154,6 +156,7 @@ export class DuelScreen {
         }))]);
 
         const token = this.token = {};
+        let loadFailed = false;
         try {
             const list = await loadRegistry();
             const G = list.find(x => x.meta.id === data.gameId);
@@ -178,10 +181,12 @@ export class DuelScreen {
             this.fit();
         } catch (err) {
             console.error('duel load failed', err);
-            if (this.loadingEl) this.loadingEl.textContent = 'Could not load this game. Waiting for the server…';
+            loadFailed = true;
+            // still send duelReady below, so the other player is not stuck; the server decides the duel
+            if (this.loadingEl) this.loadingEl.textContent = 'Could not load this game on this device. Reload the page after the duel.';
         }
         if (token !== this.token) return;
-        if (this.loadingEl) this.loadingEl.textContent = `Ready. Waiting for ${data.playerNames[data.playerIndex === 0 ? 1 : 0]}…`;
+        if (this.loadingEl && !loadFailed) this.loadingEl.textContent = `Ready. Waiting for ${data.playerNames[data.playerIndex === 0 ? 1 : 0]}…`;
         this.conn.send(messageType.duelReady, {});
         this.loop();
 
@@ -391,7 +396,8 @@ export class DuelScreen {
         if (this.flipped) { ctx.translate(W, H); ctx.rotate(Math.PI); }
         const view = {
             width: W, height: H, alpha, now: elapsed, serverNow: this.conn.serverNow(),
-            playerIndex: this.data.playerIndex, colors: this.colors, flipped: this.flipped, paused: this.paused
+            playerIndex: this.data.playerIndex, colors: this.colors, flipped: this.flipped, paused: this.paused,
+            touch: this.touch
         };
         ctx.save();
         try { g.render(ctx, view); } catch (e) { if (!this.renderErr) { this.renderErr = true; console.error('render failed', e); } }

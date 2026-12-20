@@ -101,6 +101,13 @@ button:disabled { cursor: default; }
 .pill:hover:not(:disabled), .pill[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
 .pill:disabled { opacity: .35; }
 .pill.small { height: 26px; padding: 0 10px; font-size: 12px; border-width: 1.5px; }
+/* narrow phones (Galaxy S25 is 360 CSS px wide): the header must fit in one row */
+@media (max-width: 400px) {
+    .topbar { padding-left: 10px; padding-right: 10px; gap: 6px; }
+    .wordmark { font-size: 17px; }
+    .top-actions { gap: 5px; }
+    .pill { padding: 0 10px; font-size: 13px; }
+}
 
 /* ------------------------------------------------------------------ card table (5.2, 5.3) */
 .screen { flex: 1 1 auto; min-height: 0; }
@@ -725,7 +732,8 @@ body.in-duel { touch-action: none; }
 .duel-arena canvas { position: absolute; touch-action: none; display: block; }
 .duel-controls {
     flex: 0 0 auto;
-    height: min(30vh, 210px);
+    /* phones are ~9:19.5 and the arena is 9:16: every pixel of strip shrinks the arena's width */
+    height: clamp(140px, 20vh, 190px);
     display: flex;
     align-items: center;
     justify-content: space-between;

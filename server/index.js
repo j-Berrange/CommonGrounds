@@ -40,8 +40,10 @@ app.use('/', express.static(path.join(ROOT, 'client')));
 app.use('/shared', express.static(path.join(ROOT, 'shared'), {
     setHeaders: (res, file) => { if (file.endsWith('.json')) res.setHeader('Cache-Control', 'no-cache'); }
 }));
+// `root` matters: with a bare absolute path, send() refuses any path that contains a dot-folder
+// (for example a checkout under .claude/ or ~/.apps/), and Rapier would 404.
 app.get('/vendor/rapier.mjs', (req, res) =>
-    res.sendFile(path.join(ROOT, 'node_modules/@dimforge/rapier2d-deterministic-compat/rapier.mjs'))
+    res.sendFile('rapier.mjs', { root: path.join(ROOT, 'node_modules/@dimforge/rapier2d-deterministic-compat') })
 );
 // read-only: the normalised packs. No route writes packs.
 app.get(apiUrls.getPacks, (req, res) => {
