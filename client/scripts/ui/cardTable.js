@@ -75,6 +75,13 @@ export class CardTable {
         return `translate(${r.left}px, ${r.top + dy}px) scale(${s})`;
     }
 
+    /** unscaled card height that fills `slot` (history slots are taller than slot a, so the card grows instead of stretching its text) */
+    slotH(slot) {
+        const a = this.rect('a');
+        const r = this.rect(slot);
+        return a.width && r.width ? r.height * a.width / r.width : a.height;
+    }
+
     deckT(dy = 0) {
         const a = this.rect('a');
         const r = this.deck.getBoundingClientRect();
@@ -89,10 +96,12 @@ export class CardTable {
             if (!c) continue;
             interrupt(c.el);
             c.el.style.width = `${w}px`;
+            c.el.style.height = `${this.slotH(slot)}px`;
             c.el.style.transform = this.slotT(slot);
         }
         if (this.hiddenHeld) {
             this.hiddenHeld.el.style.width = `${w}px`;
+            this.hiddenHeld.el.style.height = `${this.rect('a').height}px`;
             this.hiddenHeld.el.style.transform = this.slotT('a');
         }
     }
@@ -112,6 +121,7 @@ export class CardTable {
         const el = this.template.content.firstElementChild.cloneNode(true);
         fillCard(el, card);
         el.style.width = `${this.rect('a').width}px`;
+        el.style.height = `${this.rect('a').height}px`;
         el.dataset.cardId = card.id;
         this.layer.appendChild(el);
         return { el, card };
@@ -144,7 +154,7 @@ export class CardTable {
         const move = (item, to) => {
             item.el.classList.remove('lifted');
             item.el.style.zIndex = String(Z[to]);
-            steps.push({ el: item.el, keyframes: [{ transform: this.slotT(to) }], duration: D.shift, easing: EASE.inOut });
+            steps.push({ el: item.el, keyframes: [{ transform: this.slotT(to), height: `${this.slotH(to)}px` }], duration: D.shift, easing: EASE.inOut });
         };
         move(a, 'b');
         if (b) move(b, 'c');
@@ -264,6 +274,7 @@ export class CardTable {
             if (!card) return;
             const item = this.makeCard(card);
             item.el.style.zIndex = String(Z[slot]);
+            item.el.style.height = `${this.slotH(slot)}px`;
             item.el.style.transform = this.slotT(slot);
             this.cards[slot] = item;
         };
