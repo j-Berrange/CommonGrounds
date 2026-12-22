@@ -2,9 +2,9 @@
 // through the real DuelRunner, and checks every game always ends with exactly one winner.
 //
 //   node tools/simulateGames.js                 every game in the registry, 6 runs each
-//   node tools/simulateGames.js airHockey       one game
-//   node tools/simulateGames.js airHockey --runs 20 --verbose
-//   node tools/simulateGames.js --file shared/games/AirHockey.js   a game not in registry.js yet
+//   node tools/simulateGames.js headSoccer       one game
+//   node tools/simulateGames.js headSoccer --runs 20 --verbose
+//   node tools/simulateGames.js --file shared/games/HeadSoccer.js   a game not in registry.js yet
 //
 // What it checks per run:
 //   - the duel ends (win, time or overtime) with winner 0 or 1, before cap + max overtime

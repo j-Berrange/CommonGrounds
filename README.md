@@ -19,9 +19,9 @@ Other scripts:
 
 | Command | What it does |
 |---|---|
-| `npm run debug` | Same as `dev`, with duel debugging on (`--debug-duels`). Open `/?duel=<id>` to play any minigame against a bot, for example `http://localhost:3000/?duel=airHockey`. Setting `DEBUG_DUELS=1` does the same. |
+| `npm run debug` | Same as `dev`, with duel debugging on (`--debug-duels`). Open `/?duel=<id>` to play any minigame against a bot, for example `http://localhost:3000/?duel=headSoccer`. Setting `DEBUG_DUELS=1` does the same. |
 | `npm run test:games` | Plays every minigame bot against bot, 6 times each, on a fake clock (takes seconds). Fails on any exception or a duel without exactly one winner. |
-| `node tools/simulateGames.js airHockey --runs 20 --verbose` | One game, more runs, with a log per run. |
+| `node tools/simulateGames.js headSoccer --runs 20 --verbose` | One game, more runs, with a log per run. |
 | `node tools/simulateGames.js --file shared/games/Foo.js` | A game that is not in `registry.js` yet. |
 | `node tools/makeTestSong.js` | Regenerates the Für Elise test song for piano tiles (needs `ffmpeg` on the PATH). |
 
@@ -162,7 +162,7 @@ Piano tiles tie-break: higher score, then higher max combo, then fewer misses, t
 
 ## 5. Adding a minigame
 
-1. Read `shared/games/Minigame.js` and one existing game of the same `kind` (for example `QuickDraw.js` for `event`, `AirHockey.js` for `realtime`, `ConnectFour.js` for `turn`, `MemoryRace.js` for `solo`). Copy its structure.
+1. Read `shared/games/Minigame.js` and one existing game of the same `kind` (for example `QuickDraw.js` for `event`, `HeadSoccer.js` for `realtime`, `ConnectFour.js` for `turn`, `MemoryRace.js` for `solo`). Copy its structure.
 2. Create `shared/games/<ClassName>.js` with `export class <ClassName> extends Minigame`. Fill in `static meta` with a new unique `id`.
 3. Implement `init`, `onInput`, `step`, `getSnapshot`, `applySnapshot`, `isFinished`, `onTimeUp` and `render`. Add `getProgress` for `solo` games. Use `this.rng`, never `Math.random`. Validate every input in `onInput` (ranges, rates, whose turn it is).
 4. Make sure the game always ends with exactly one winner: a time cap in `meta.maxDurationMs`, and a tie-break in `onTimeUp`.
