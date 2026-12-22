@@ -23,6 +23,14 @@
             <h1 class="wordmark">Common <span>Grounds</span></h1>
             <div class="top-actions">
                 <button id="packs-button" class="pill" type="button" aria-expanded="false" aria-controls="side-panel">Packs</button>
+                <!-- takes the place of Packs during a duel, the only time there is sound -->
+                <button id="sound-button" class="pill" type="button" aria-pressed="false" aria-label="Mute the sound">
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z" fill="currentColor"/>
+                        <path class="on" d="M15.5 9 A4.2 4.2 0 0 1 15.5 15 M18.2 6.3 A8 8 0 0 1 18.2 17.7"/>
+                        <path class="off" d="M16 9.5 L21 14.5 M21 9.5 L16 14.5"/>
+                    </svg>
+                </button>
                 <button id="lobby-button" class="pill" type="button" aria-haspopup="dialog">New Grounds</button>
             </div>
         </header>

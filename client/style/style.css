@@ -109,6 +109,14 @@ button:disabled { cursor: default; }
 }
 .pill:hover:not(:disabled), .pill[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
 .pill:disabled { opacity: .35; }
+/* mute button: only during a duel, in the place of Packs. Filled = muted */
+#sound-button { display: none; align-items: center; justify-content: center; width: 58px; padding: 0; }
+#sound-button, #sound-button:hover:not(:disabled) { background: transparent; color: var(--ink); }
+#sound-button[aria-pressed="true"], #sound-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ink); color: var(--bg); }
+#sound-button .off, #sound-button[aria-pressed="true"] .on { display: none; }
+#sound-button[aria-pressed="true"] .off { display: inline; }
+body.in-duel #sound-button { display: inline-flex; }
+body.in-duel #packs-button { display: none; }
 .pill.small { height: 26px; padding: 0 10px; font-size: 12px; border-width: 1.5px; }
 /* narrow phones (Galaxy S25 is 360 CSS px wide): the header must fit in one row */
 @media (max-width: 400px) {

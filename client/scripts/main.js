@@ -13,7 +13,7 @@ import { LobbyModal } from './ui/lobbyModal.js';
 import { StealPopup } from './ui/stealPopup.js';
 import { QuestionView } from './ui/questionView.js';
 import { DuelScreen, loadRegistry } from './duel/duelScreen.js';
-import { primeAudio } from './audio/audio.js';
+import { primeAudio, setAudioMuted } from './audio/audio.js';
 import { setBusy, showLoading } from './ui/busy.js';
 
 // ---------------------------------------------------------------------------------------
@@ -26,7 +26,7 @@ const $ = (id) => {
 };
 const doc = {
     packsButton: $('packs-button'),
-    lobbyButton: $('lobby-button'),
+    lobbyButton: $('lobby-button'), soundButton: $('sound-button'),
     table: $('table'),
     intro: $('intro'),
     slotA: $('slot-a'), slotB: $('slot-b'), slotC: $('slot-c'), slotD: $('slot-d'),
@@ -719,6 +719,19 @@ doc.codeBox.addEventListener('click', async () => {
 });
 
 // first user gesture: allow audio for duels (autoplay rules)
+// mute: all sound and music, remembered on this phone
+function setMuted(on) {
+    setAudioMuted(on);
+    doc.soundButton.setAttribute('aria-pressed', String(on));
+}
+setMuted(load(storageKeys.muted, false) === true);
+doc.soundButton.addEventListener('click', () => {
+    const on = doc.soundButton.getAttribute('aria-pressed') !== 'true';
+    setMuted(on);
+    save(storageKeys.muted, on);
+    doc.soundButton.blur();             // or Space, a game key, would press it again
+});
+
 // every tap, not only the first: a phone call or switching apps can stop the sound again
 for (const type of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(type, primeAudio, { capture: true, passive: true });
 

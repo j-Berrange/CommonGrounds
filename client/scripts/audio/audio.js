@@ -14,6 +14,7 @@ let ctx = null, master = null, fxBus = null, musicBus = null;
 const buffers = new Map();      // url -> Promise<{ buf, from }>
 const ready = new Map();        // url -> { buf, from }
 const lastPlayed = new Map();   // name -> context time
+let muted = false;              // the player's mute button
 let music = null;               // { song, posOf, src, gain }
 export const audioLog = [];     // the last things played, for debugging and tests
 
@@ -26,7 +27,7 @@ export function primeAudio() {
             // iPhone: mix with other audio, so the game never interrupts a call (it follows the silent switch)
             try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { /* not supported */ }
             ctx = new AC({ latencyHint: 'interactive' });
-            master = ctx.createGain(); master.gain.value = MASTER; master.connect(ctx.destination);
+            master = ctx.createGain(); master.gain.value = muted ? 0 : MASTER; master.connect(ctx.destination);
             fxBus = ctx.createGain(); fxBus.connect(master);
             musicBus = ctx.createGain(); musicBus.gain.value = MUSIC; musicBus.connect(master);
             document.addEventListener('visibilitychange', onVisibility);
@@ -35,6 +36,15 @@ export function primeAudio() {
         if (ctx.state !== 'running' && ctx.state !== 'closed' && !document.hidden) ctx.resume().catch(() => { });
     } catch (e) { ctx = null; }
     return ctx;
+}
+
+/** The mute button: silences everything. While muted, no song is downloaded. */
+export function setAudioMuted(on) {
+    muted = !!on;
+    if (!ctx) return;
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    master.gain.setTargetAtTime(muted ? 0 : MASTER, ctx.currentTime, 0.03);
+    if (!muted && music && !music.src) beginMusic(music);
 }
 
 function onVisibility() {
@@ -196,7 +206,7 @@ const songUrl = (song) => `/music/${song}.mp3`;
 
 /** Downloads a duel's song; an earlier song is dropped, because a decoded song takes a lot of memory. */
 export function preloadMusic(song) {
-    if (!primeAudio()) return;
+    if (!primeAudio() || muted) return;
     for (const s of SONGS) if (s !== song) { buffers.delete(songUrl(s)); ready.delete(songUrl(s)); }
     load(songUrl(song)).catch(() => { });
 }
@@ -210,8 +220,13 @@ export function preloadMusic(song) {
 export function startMusic(song, at, seconds) {
     stopMusic();
     if (!primeAudio()) return;
-    const m = music = { song, at, seconds, src: null, gain: null };
-    load(songUrl(song)).then(() => { if (music === m) startSource(m, MUSIC_FADE_IN); }).catch(() => { });
+    music = { song, at, seconds, src: null, gain: null };
+    if (!muted) beginMusic(music);
+}
+
+function beginMusic(m) {
+    preloadMusic(m.song);
+    load(songUrl(m.song)).then(() => { if (music === m && !m.src) startSource(m, MUSIC_FADE_IN); }).catch(() => { });
 }
 
 function startSource(m, fade) {
@@ -251,7 +266,7 @@ export function stopMusic(fade = MUSIC_FADE_OUT) {
 /** What sounds right now, for debugging and tests. */
 export function audioState() {
     return {
-        state: ctx && ctx.state, loaded: ready.size,
+        state: ctx && ctx.state, muted, master: master ? master.gain.value : null, loaded: ready.size,
         music: music && { song: music.song, playing: !!music.src, fade: music.gain ? music.gain.gain.value : 0 }
     };
 }

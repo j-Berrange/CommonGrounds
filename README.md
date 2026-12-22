@@ -125,6 +125,7 @@ Sounds only play in duels. Everything is mixed low, because players are usually 
 - `client/sounds/` and `client/music/` hold the files the game downloads. Make them from the original recordings with `node tools/prepareSounds.js "<folder>"` (needs ffmpeg; the originals are only read). It trims silence, makes all effects about equally loud and shrinks the songs.
 - **New effect:** put `<name>.mp3` or `.wav` in the folder with the originals, add `<name>` to `SOUNDS` (and remove it from `STAND_INS`), run the tool.
 - **New song:** put it in the `music` subfolder, add its name to `SONGS`, run the tool.
+- **Mute:** the speaker button in the header (it replaces Packs during a duel) silences everything on that phone and is remembered.
 - **Volume:** `MASTER` and `MUSIC` at the top of `client/scripts/audio/audio.js`.
 - The song and its starting point (somewhere in the first half) come from the duel's seed: random per duel, the same on both phones. It fades in at GO, loops, and stops on a pause and at the result.
 
