@@ -146,9 +146,9 @@ export class Minigame {
     };
 
     // ---- server side (prepare once at startup) ----
-    /** ctx: { filesDir, log }. Return false to disable the game (e.g. no usable songs). */
+    /** ctx: { filesDir, log }. Return false to disable the game (e.g. its files are missing). */
     static async serverPrepare(ctx) { }
-    /** Per-duel choices sent to both clients in duelIntro.extra (e.g. which song or track). */
+    /** Per-duel choices sent to both clients in duelIntro.extra (e.g. which track). */
     static pickExtra(rng) { return {}; }
 
     // ---- both sides ----

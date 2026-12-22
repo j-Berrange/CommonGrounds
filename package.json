@@ -17,7 +17,6 @@
   "license": "ISC",
   "dependencies": {
     "@dimforge/rapier2d-deterministic-compat": "^0.19.3",
-    "@tonejs/midi": "^2.0.28",
     "express": "^5.2.1",
     "ws": "^8.21.1"
   },
