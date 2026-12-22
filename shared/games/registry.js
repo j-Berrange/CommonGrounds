@@ -7,8 +7,6 @@ import { TugOfWar } from './TugOfWar.js';
 import { ConnectFour } from './ConnectFour.js';
 import { MemoryRace } from './MemoryRace.js';
 import { Hoops } from './Hoops.js';
-import { AirHockey } from './AirHockey.js';
-import { PingPong } from './PingPong.js';
 import { Sumo } from './Sumo.js';
 import { LightCycles } from './LightCycles.js';
 import { TankRicochet } from './TankRicochet.js';
@@ -22,8 +20,6 @@ export const MINIGAMES = [
     ConnectFour,
     MemoryRace,
     Hoops,
-    AirHockey,
-    PingPong,
     Sumo,
     LightCycles,
     TankRicochet,
