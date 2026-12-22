@@ -58,6 +58,7 @@ const storageKeys = Object.freeze({
     active: 'cg.active.v1',
     level: 'cg.level.v1',
     collapsed: 'cg.collapsed.v1',
+    muted: 'cg.muted.v1',
     resumeToken: 'cg.resume.v1'
 });
 

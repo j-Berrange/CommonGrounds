@@ -105,6 +105,20 @@
 //   loadAssets(api): api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>";
 //   api.audioContext() -> one shared, already-resumed AudioContext (or null if unavailable).
 //
+// SOUND (client only; names and volumes: client/scripts/audio/sounds.js)
+//   List the names the game uses in meta.sounds, so they are loaded before GO. The duel screen itself
+//   plays the countdown, the last seconds, win/lose and the music. this.snd is null on the server and in
+//   the harness: always go through these helpers, never touch audio directly.
+//   this.sfx(name, { vol, rate, delay, jitter })   plays once (delay in seconds)
+//   soundFrame(me)                 called every frame during play: timed sounds and loops
+//                                  (this.sfxLoop(name, { vol, rate }) every frame while it should sound)
+//   this.turnChime(mine, delay)    plays "your-turn" when mine becomes true
+//   soundEvents(prev, cur, me)     PREDICTED games: compare two getState() results one tick apart and return
+//                                  [{ s: name, k: key of visualState(), vol, rate, delay, jitter, gap, sure }].
+//                                  Never call sfx() in step() there: steps are replayed. The framework plays
+//                                  each one once, when object k is drawn at that tick. sure: true waits for the
+//                                  server (goals, round ends). gap = ms within which two are the same (110).
+//
 // CONTRACT FOR ENDING
 //   isFinished() returns null, or { winner: 0|1, reason: "win" }.
 //   onTimeUp(final) is called when meta.maxDurationMs is reached (final = false). It returns
@@ -141,6 +155,7 @@ export class Minigame {
         twoEnded: false,            // true = player 1 sees the arena rotated 180° (own side at the bottom)
         assets: [],                 // files in shared/minigameFiles/<id>/ the client must load before duelReady
         enabled: true,              // false = never picked at random (work in progress)
+        sounds: [],                 // names of the sounds the game uses (see SOUND)
         interpolate: [],            // realtime: top-level snapshot keys whose numbers are blended between snapshots
         predict: false              // realtime: the client runs the simulation too (see PREDICTION)
     };
@@ -161,6 +176,7 @@ export class Minigame {
         const meta = this.constructor.meta || {};
         // true where step() runs the simulation: the server, and a predicting client
         this.sim = !!isServer || (meta.kind === 'realtime' && !!meta.predict);
+        this.snd = null;                       // client: set by the duel screen (see SOUND)
         this._vis = {};                        // predict: visual correction offsets per key (client)
         this.rng = makeRng(seed);              // seeded random, never Math.random inside a game
         this.scores = [0, 0];
@@ -276,6 +292,18 @@ export class Minigame {
     getHud() { return null; }
     onPause() { }
     onResume() { }
+
+    // ---- sound (client; does nothing on the server) ----
+    sfx(name, o) { if (this.snd) this.snd.play(name, o); }
+    sfxLoop(name, o) { if (this.snd) this.snd.loop(name, o); }
+    turnChime(mine, delay = 0) {
+        if (mine && !this._chimed) this.sfx('your-turn', { delay });
+        this._chimed = !!mine;
+    }
+    /** Client, every frame during play. */
+    soundFrame(me) { }
+    /** Client, predicted games: sounds between two states one tick apart. */
+    soundEvents(prev, cur, me) { return null; }
 
     // ---- client only ----
     /** api.fileUrl(name) -> "/shared/minigameFiles/<id>/<name>" */

@@ -26,6 +26,7 @@ export class Shuffleboard extends DiscGame {
         controls: [{ type: 'drag', id: 'shot' }],
         twoEnded: false,
         assets: [],
+        sounds: ['disc-slide', 'disc-hit', 'disc-fall'],
         enabled: true,
         interpolate: []
     };

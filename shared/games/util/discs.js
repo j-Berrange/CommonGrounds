@@ -23,7 +23,8 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
  *   open      true: discs fall off the edges; false: they bounce off walls
  *   bounce    wall bounciness (closed courts)
  *   line      discs whose centre comes to rest below this y are taken away
- * @returns {{ ps:number[], frames:number[][][], final:{p,x,y}[] }}
+ * @returns {{ ps:number[], frames:number[][][], final:{p,x,y}[], hits:{f,type,v}[] }}
+ *   hits (for sounds only) = what happened in which frame: "disc" | "wall" | "fall", v = impact speed
  *   frames[f][i] = [x, y, scale] of disc i (the shot disc is the last one); scale 0 = gone
  */
 export function simulateShot(discs, shot, court) {
@@ -31,7 +32,7 @@ export function simulateShot(discs, shot, court) {
     const list = discs.map(d => ({ p: d.p, x: d.x, y: d.y, vx: 0, vy: 0, out: 0 }));
     list.push({ p: shot.p, x: spot[0], y: spot[1], vx: shot.vx, vy: shot.vy, out: 0 });
 
-    const frames = [];
+    const frames = [], hits = [];
     const record = () => frames.push(list.map(d => [d.x, d.y, 1 - Math.min(1, d.out / SHRINK_FRAMES)]));
     record();
 
@@ -46,8 +47,10 @@ export function simulateShot(discs, shot, court) {
                 d.x += d.vx * H; d.y += d.vy * H;
                 if (d.out) continue;
                 if (open) {
-                    if (d.x < box[0] || d.x > box[2] || d.y < box[1] || d.y > box[3]) d.out = 1;
+                    if (d.x < box[0] || d.x > box[2] || d.y < box[1] || d.y > box[3]) { d.out = 1; hits.push({ f, type: 'fall', v: 0 }); }
                 } else {
+                    if (d.x < box[0] + r || d.x > box[2] - r) hits.push({ f, type: 'wall', v: Math.abs(d.vx) });
+                    if (d.y < box[1] + r || d.y > box[3] - r) hits.push({ f, type: 'wall', v: Math.abs(d.vy) });
                     if (d.x < box[0] + r) { d.x = box[0] + r; if (d.vx < 0) d.vx *= -bounce; }
                     else if (d.x > box[2] - r) { d.x = box[2] - r; if (d.vx > 0) d.vx *= -bounce; }
                     if (d.y < box[1] + r) { d.y = box[1] + r; if (d.vy < 0) d.vy *= -bounce; }
@@ -55,7 +58,10 @@ export function simulateShot(discs, shot, court) {
                 }
             }
             for (let i = 0; i < list.length; i++) {
-                for (let j = i + 1; j < list.length; j++) collide(list[i], list[j], r);
+                for (let j = i + 1; j < list.length; j++) {
+                    const v = collide(list[i], list[j], r);
+                    if (v > 0) hits.push({ f, type: 'disc', v });
+                }
             }
         }
         let busy = false;
@@ -76,22 +82,23 @@ export function simulateShot(discs, shot, court) {
         }
     }
     const final = list.filter(d => !d.out).map(d => ({ p: d.p, x: r3(d.x), y: r3(d.y) }));
-    return { ps: list.map(d => d.p), frames, final };
+    return { ps: list.map(d => d.p), frames, final, hits };
 }
 
-/** Equal masses: push apart, then swap most of the speed along the line of contact. */
+/** Equal masses: push apart, then swap most of the speed along the line of contact. Returns the impact speed, 0 = none. */
 function collide(a, b, r) {
-    if (a.out || b.out) return;
+    if (a.out || b.out) return 0;
     const dx = b.x - a.x, dy = b.y - a.y;
     const d2 = dx * dx + dy * dy;
-    if (d2 >= 4 * r * r || d2 < 1e-9) return;
+    if (d2 >= 4 * r * r || d2 < 1e-9) return 0;
     const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
     const push = (2 * r - d) / 2;
     a.x -= nx * push; a.y -= ny * push;
     b.x += nx * push; b.y += ny * push;
     const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-    if (vn >= 0) return;
+    if (vn >= 0) return 0;
     const j = -(1 + E_DISC) * vn / 2;
     a.vx -= j * nx; a.vy -= j * ny;
     b.vx += j * nx; b.vy += j * ny;
+    return -vn;
 }

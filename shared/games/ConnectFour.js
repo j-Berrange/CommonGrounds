@@ -46,6 +46,7 @@ export class ConnectFour extends Minigame {
         controls: [{ type: 'lanes', id: 'col', count: 7, keys: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7'] }],
         twoEnded: false,
         assets: [],
+        sounds: ['c4-drop', 'c4-win', 'c4-clear'],
         enabled: true,
         interpolate: []
     };
@@ -138,11 +139,26 @@ export class ConnectFour extends Minigame {
 
     applySnapshot(s) {
         if (!s || typeof s.b !== 'string') return;
+        if (this.snd) this.snapSounds(s);
         for (let i = 0; i < COLS * ROWS; i++) this.board[i] = s.b[i] === '.' ? -1 : Number(s.b[i]);
         this.turn = s.turn; this.tEnd = s.tEnd; this.phase = s.ph; this.game = s.g;
         this.last = s.last; this.winLine = s.win; this.winner = s.w; this.starter = s.st;
         this.scores = s.w01.slice();
         if (this.last && this.ghost) this.ghost = null;
+    }
+
+    /** Client: what changed from the last snapshot to s. */
+    snapSounds(s) {
+        const me = this.playerIndex, first = !this._heard, was = this.last;
+        this._heard = true;
+        let land = 0;                                       // seconds until the falling disc lands
+        if (!first && s.last && !(was && was.at === s.last.at && was.c === s.last.c)) {
+            land = Math.max(0, (s.last.at + FALL_MS * 0.8 - this.elapsedMs) / 1000);
+            this.sfx('c4-drop', { delay: land, jitter: 0.04 });
+        }
+        if (!first && s.ph === 'won' && this.phase !== 'won') this.sfx(s.w === me ? 'c4-win' : 'round-lose', { delay: land + 0.25 });
+        if (!first && s.g > this.game) this.sfx('c4-clear');
+        this.turnChime(s.ph === 'play' && s.turn === me, first ? 0.7 : land + 0.15);
     }
 
     isFinished() {

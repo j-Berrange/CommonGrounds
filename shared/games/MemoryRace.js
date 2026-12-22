@@ -82,6 +82,7 @@ export class MemoryRace extends Minigame {
         controls: [{ type: 'grid', id: 'cell' }],
         twoEnded: false,
         assets: [],
+        sounds: ['card-flip', 'card-match', 'wrong'],
         enabled: true,
         interpolate: []
     };
@@ -125,6 +126,7 @@ export class MemoryRace extends Minigame {
         this.up.push(i);
         this.flips += 1;
         this.changedAt[i] = t;
+        this.sfx('card-flip', { jitter: 0.05 });
         if (this.up.length < 2) return;
 
         const [a, b] = this.up;
@@ -134,6 +136,7 @@ export class MemoryRace extends Minigame {
             this.up = [];
             this.pairs += 1;
             this.msg = 'Match!'; this.msgAt = t;
+            this.sfx('card-match', { delay: 0.14 });
             if (this.playerIndex === 0 || this.playerIndex === 1) this.scores[this.playerIndex] = this.pairs;
             if (this.pairs === PAIRS) {
                 this.done = true;
@@ -142,6 +145,7 @@ export class MemoryRace extends Minigame {
             }
         } else {
             this.flipBackAt = t + MISMATCH_MS;
+            this.sfx('wrong', { vol: 0.6, delay: 0.14 });
         }
     }
 
@@ -150,6 +154,7 @@ export class MemoryRace extends Minigame {
             for (const i of this.up) this.changedAt[i] = this.flipBackAt;
             this.up = [];
             this.flipBackAt = null;
+            this.sfx('card-flip', { vol: 0.6, rate: 0.9 });
         }
     }
 

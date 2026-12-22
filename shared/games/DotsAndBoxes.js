@@ -51,6 +51,7 @@ export class DotsAndBoxes extends Minigame {
         controls: [{ type: 'grid', id: 'line' }],
         twoEnded: false,
         assets: [],
+        sounds: ['line-draw', 'box-claim'],
         enabled: true,
         interpolate: []
     };
@@ -88,7 +89,10 @@ export class DotsAndBoxes extends Minigame {
         const i = this.lineAt(input.x, input.y);
         if (i < 0) return;
         if (this.isServer) this.draw(i);
-        else if (!this.pending && this.elapsedMs < this.tEnd) this.pending = { i, at: this.elapsedMs };
+        else if (!this.pending && this.elapsedMs < this.tEnd) {
+            this.pending = { i, at: this.elapsedMs };
+            this.sfx('line-draw', { jitter: 0.06 });
+        }
     }
 
     // ---- server ----
@@ -138,6 +142,7 @@ export class DotsAndBoxes extends Minigame {
 
     applySnapshot(s) {
         if (!s || typeof s.l !== 'string') return;
+        if (this.snd) this.snapSounds(s);
         const num = (ch) => (ch === '.' ? -1 : Number(ch));
         for (let i = 0; i < N_LINES; i++) this.lines[i] = num(s.l[i]);
         for (let b = 0; b < N_BOXES; b++) {
@@ -148,6 +153,22 @@ export class DotsAndBoxes extends Minigame {
         this.turn = s.turn; this.phase = s.ph; this.tEnd = s.tE; this.last = s.last; this.winner = s.w;
         this.scores = s.sc.slice();
         if (this.pending && (this.lines[this.pending.i] !== -1 || this.turn !== this.playerIndex || this.phase !== 'play')) this.pending = null;
+    }
+
+    /** Client: what changed from the last snapshot to s. */
+    snapSounds(s) {
+        const me = this.playerIndex, first = !this._heard;
+        this._heard = true;
+        if (!first && s.last !== this.last && s.last >= 0) {
+            const mine = !!(this.pending && this.pending.i === s.last);     // already heard when it was tapped
+            if (!mine) this.sfx('line-draw', { vol: 0.8, rate: 0.92, jitter: 0.06 });
+            let k = 0;
+            for (let b = 0; b < N_BOXES; b++) {
+                if (s.b[b] === '.' || this.boxes[b] !== -1) continue;
+                this.sfx('box-claim', { rate: Number(s.b[b]) === me ? 1 : 0.8, delay: (mine ? 0 : 0.12) + 0.14 * k++ });
+            }
+        }
+        this.turnChime(s.ph === 'play' && s.turn === me, first ? 0.7 : 0.25);
     }
 
     isFinished() {
