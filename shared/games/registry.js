@@ -13,6 +13,11 @@ import { TankRicochet } from './TankRicochet.js';
 import { HeadSoccer } from './HeadSoccer.js';
 import { Racing } from './Racing.js';
 import { PianoTiles } from './PianoTiles.js';
+import { Shuffleboard } from './Shuffleboard.js';
+import { ClosestToTheDot } from './ClosestToTheDot.js';
+import { TowerStack } from './TowerStack.js';
+import { DotsAndBoxes } from './DotsAndBoxes.js';
+import { PenaltyShootout } from './PenaltyShootout.js';
 
 export const MINIGAMES = [
     QuickDraw,
@@ -25,5 +30,10 @@ export const MINIGAMES = [
     TankRicochet,
     HeadSoccer,
     Racing,
-    PianoTiles
+    PianoTiles,
+    Shuffleboard,
+    ClosestToTheDot,
+    TowerStack,
+    DotsAndBoxes,
+    PenaltyShootout
 ];
