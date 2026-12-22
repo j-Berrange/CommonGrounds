@@ -44,6 +44,7 @@ export class Hoops extends Minigame {
         controls: [{ type: 'drag', id: 'shot' }],
         twoEnded: false,
         assets: [],
+        sounds: ['whoosh', 'hoop-rim', 'hoop-board', 'ball-bounce', 'net', 'perfect', 'buzzer'],
         enabled: true,
         interpolate: []
     };
@@ -139,7 +140,11 @@ export class Hoops extends Minigame {
         this.touched = false;
         this.scored = false;
         this.shots += 1;
+        this.sfx('whoosh', { vol: 0.7, jitter: 0.06 });
     }
+
+    /** A hit sound, louder for a faster ball (v in px/ms). */
+    knock(name, v) { if (v > 0.12) this.sfx(name, { vol: Math.min(1, 0.25 + v * 0.6), jitter: 0.05 }); }
 
     // ---------------------------------------------------------------- simulation (client)
     step(dtMs) {
@@ -150,6 +155,7 @@ export class Hoops extends Minigame {
         // round clock
         if (!this.done && t - this.roundStart >= this.roundLen) {
             this.done = true;
+            this.sfx('buzzer');
             this.state = 'wait';
             this.drag = null; this.aimV = null;
         }
@@ -197,6 +203,7 @@ export class Hoops extends Minigame {
         b.y += b.vy * h;
 
         // side walls
+        if (b.x < BALL_R || b.x > W - BALL_R) this.knock('ball-bounce', Math.abs(b.vx));
         if (b.x < BALL_R) { b.x = BALL_R; b.vx = Math.abs(b.vx) * REST_WALL; }
         else if (b.x > W - BALL_R) { b.x = W - BALL_R; b.vx = -Math.abs(b.vx) * REST_WALL; }
 
@@ -215,6 +222,8 @@ export class Hoops extends Minigame {
             this.roundBaskets += 1;
             if (this.playerIndex === 0 || this.playerIndex === 1) this.scores[this.playerIndex] = this.total;
             this.netAt = this.elapsedMs;
+            this.sfx('net');
+            if (pts === 3) this.sfx('perfect', { delay: 0.12 });
             this.pop = { text: pts === 3 ? 'SWISH +3' : '+2', at: this.elapsedMs, big: pts === 3 };
             if (this.roundBaskets === MOVE_AFTER) this.movingAt = this.elapsedMs;
             // the ball keeps falling through the net; the next ball comes after the minimum cycle
@@ -231,6 +240,7 @@ export class Hoops extends Minigame {
         b.x = px + nx * minD; b.y = py + ny * minD;
         const vn = b.vx * nx + b.vy * ny;
         if (vn < 0) {
+            this.knock('hoop-rim', -vn);
             b.vx -= (1 + rest) * vn * nx;
             b.vy -= (1 + rest) * vn * ny;
             b.vx *= 0.985; b.vy *= 0.985;
@@ -248,6 +258,7 @@ export class Hoops extends Minigame {
         b.x = cx + nx * BALL_R; b.y = cy + ny * BALL_R;
         const vn = b.vx * nx + b.vy * ny;
         if (vn < 0) {
+            this.knock('hoop-board', -vn);
             b.vx -= (1 + REST_BOARD) * vn * nx;
             b.vy -= (1 + REST_BOARD) * vn * ny;
         }
@@ -350,6 +361,7 @@ export class Hoops extends Minigame {
             this.done = false;
             this.opponentDone = false;
             this.resetRound();
+            this.sfx('count-go');                       // sudden death
         }
     }
 

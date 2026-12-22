@@ -96,6 +96,7 @@ export class HeadSoccer extends Minigame {
         ],
         twoEnded: false,
         assets: [],
+        sounds: ['ball-kick', 'ball-bounce', 'ball-post', 'jump', 'whistle', 'net', 'goal-cheer', 'crowd-groan'],
         enabled: true,
         interpolate: ['h0x', 'h0y', 'h1x', 'h1y', 'bx', 'by'],
         predict: true
@@ -318,6 +319,27 @@ export class HeadSoccer extends Minigame {
             h0: [this.pos[0].x, this.pos[0].y], h1: [this.pos[1].x, this.pos[1].y],
             ball: [this.ball.x, this.ball.y]
         };
+    }
+    soundEvents(a, b, me) {
+        const ev = [];
+        if (a.ph === 'count' && b.ph === 'play') ev.push({ s: 'whistle', k: 'ball' });
+        if (a.ph === 'play' && b.ph === 'goal') {
+            ev.push({ s: 'net', k: 'ball', sure: true });
+            ev.push({ s: b.w === me ? 'goal-cheer' : 'crowd-groan', k: 'ball', sure: true, delay: 0.05 });
+        }
+        if (a.ph !== 'play' || b.ph !== 'play') return ev;
+        for (const i of [0, 1]) {
+            if (a.hd[i][3] > -300 && b.hd[i][3] < -JUMP_V * 0.9) ev.push({ s: 'jump', k: 'h' + i, vol: i === me ? 1 : 0.5, gap: 250 });
+        }
+        // the ball changed its velocity by more than gravity does: something hit it
+        const [x, y, vx, vy] = b.bl;
+        const dv = Math.hypot(vx - a.bl[2], vy - a.bl[3] - GRAVITY / 60);
+        if ((b.kh[0] && !a.kh[0]) || (b.kh[1] && !a.kh[1])) ev.push({ s: 'ball-kick', k: 'ball', jitter: 0.04 });
+        else if (dv > 130) {
+            const post = (x < GOAL_W + BALL_R + 6 || x > W - GOAL_W - BALL_R - 6) && y > BAR_TOP - BALL_R - 8 && y < BAR_BOTTOM + BALL_R + 8;
+            ev.push({ s: post ? 'ball-post' : 'ball-bounce', k: 'ball', vol: Math.min(1, 0.15 + dv / 1300), jitter: 0.06 });
+        }
+        return ev;
     }
     ownKeys(me) { return ['h' + me]; }
     /** Heads and ball jump back to the start when the goal pause ends, not when the score changes. */

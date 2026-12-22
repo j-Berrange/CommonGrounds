@@ -927,7 +927,7 @@ body.in-duel { touch-action: none; }
     animation: appear 200ms var(--ease-out-expo);
 }
 .duel-lag .spinner { width: 13px; height: 13px; border-width: 2px; }
-.duel-start { margin-top: 22px; width: min(260px, 70vw); }
+.duel-start { margin-top: 22px; width: min(260px, 70vw); height: clamp(50px, calc(100dvh - 610px), 100px); flex-shrink: 0; font-size: 24px; }
 .duel-ready { margin: 10px 0 0; min-height: 18px; font-size: 13px; font-weight: 800; color: var(--muted); }
 .duel-loading { margin-top: 22px; font-size: 13px; font-weight: 800; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
 .duel-count { font-size: clamp(6rem, 34vw, 10rem); font-weight: 900; letter-spacing: -.06em; line-height: 1; color: var(--ink); }

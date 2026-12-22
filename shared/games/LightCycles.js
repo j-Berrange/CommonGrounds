@@ -31,6 +31,7 @@ export class LightCycles extends Minigame {
         controls: [{ type: 'swipe', id: 'turn', keys: 'arrows' }],
         twoEnded: false,
         assets: [],
+        sounds: ['cycle-crash'],
         enabled: true,
         interpolate: ['h0x', 'h0y', 'h1x', 'h1y'],
         predict: true
@@ -229,6 +230,17 @@ export class LightCycles extends Minigame {
         if (this.phase === 'play' && !this.crashed[i]) f = Math.min(1, this.acc);
         const d = this.dir[i];
         return [(p.x + 0.5 + DX[d] * f) * CELL, (p.y + 0.5 + DY[d] * f) * CELL];
+    }
+
+    soundEvents(a, b, me) {
+        const ev = [];
+        if (a.ph === 'count' && b.ph === 'play' && b.r > 1) ev.push({ s: 'count-go', k: 'h' + me, vol: 0.7 });
+        if (a.ph === 'play' && b.ph === 'over') {
+            const i = b.cr[me] ? me : 1 - me;
+            if (b.cr[0] || b.cr[1]) ev.push({ s: 'cycle-crash', k: 'h' + i, sure: true });
+            if (b.lw >= 0 && !b.mo) ev.push({ s: b.lw === me ? 'round-win' : 'round-lose', k: 'h' + me, sure: true, delay: 0.6 });
+        }
+        return ev;
     }
 
     visualState() {

@@ -81,6 +81,7 @@ export class TankRicochet extends Minigame {
         ],
         twoEnded: false,
         assets: [],
+        sounds: ['tank-shot', 'tank-ricochet', 'tank-explode'],
         enabled: true,
         interpolate: ['x0', 'y0', 'x1', 'y1'],
         predict: true
@@ -383,6 +384,23 @@ export class TankRicochet extends Minigame {
         const v = { t0: [this.tanks[0].x, this.tanks[0].y], t1: [this.tanks[1].x, this.tanks[1].y] };
         for (const b of this.bullets) v['b' + b.id] = [b.x, b.y];
         return v;
+    }
+    soundEvents(a, b, me) {
+        const ev = [];
+        if (a.ph === 'count' && b.ph === 'play' && b.r > 1) ev.push({ s: 'count-go', k: 't' + me, vol: 0.7 });
+        if (a.ph === 'play' && b.ph === 'over') {
+            const w = b.ls[0];
+            if (w !== null || b.pm < ROUND_CAP_MS) ev.push({ s: 'tank-explode', k: 't' + (w === null ? 1 - me : 1 - w), sure: true });
+            if (w !== null && !b.mo) ev.push({ s: w === me ? 'round-win' : 'round-lose', k: 't' + me, sure: true, delay: 0.6 });
+        }
+        if (a.ph !== 'play' || b.ph !== 'play') return ev;
+        const old = new Map(a.b.map(q => [q[0], q]));
+        for (const q of b.b) {
+            const p = old.get(q[0]);
+            if (!p) ev.push({ s: 'tank-shot', k: 't' + q[5], vol: q[5] === me ? 1 : 0.7, jitter: 0.05 });
+            else if (q[6] > p[6]) ev.push({ s: 'tank-ricochet', k: 'b' + q[0], jitter: 0.1 });
+        }
+        return ev;
     }
     ownKeys(me) { return ['t' + me]; }
     /** The opponent's tank in the server's past unless it is near yours; each bullet by whose tank it is nearer. */

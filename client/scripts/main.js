@@ -12,7 +12,8 @@ import { PacksPanel } from './ui/packsPanel.js';
 import { LobbyModal } from './ui/lobbyModal.js';
 import { StealPopup } from './ui/stealPopup.js';
 import { QuestionView } from './ui/questionView.js';
-import { DuelScreen, loadRegistry, primeAudio } from './duel/duelScreen.js';
+import { DuelScreen, loadRegistry } from './duel/duelScreen.js';
+import { primeAudio } from './audio/audio.js';
 import { setBusy, showLoading } from './ui/busy.js';
 
 // ---------------------------------------------------------------------------------------
@@ -718,8 +719,8 @@ doc.codeBox.addEventListener('click', async () => {
 });
 
 // first user gesture: allow audio for duels (autoplay rules)
-window.addEventListener('pointerdown', primeAudio, { once: true, capture: true });
-window.addEventListener('keydown', primeAudio, { once: true, capture: true });
+// every tap, not only the first: a phone call or switching apps can stop the sound again
+for (const type of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(type, primeAudio, { capture: true, passive: true });
 
 // keyboard (13)
 window.addEventListener('keydown', (e) => {

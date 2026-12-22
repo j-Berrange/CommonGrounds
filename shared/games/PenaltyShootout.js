@@ -34,6 +34,7 @@ export class PenaltyShootout extends Minigame {
         controls: [{ type: 'drag', id: 'pick' }],
         twoEnded: false,
         assets: [],
+        sounds: ['whistle', 'ball-kick', 'whoosh', 'net', 'keeper-save', 'goal-cheer', 'crowd-groan'],
         enabled: true,
         interpolate: []
     };
@@ -182,6 +183,26 @@ export class PenaltyShootout extends Minigame {
         this.show = s.show; this.winner = s.w; this.scores = s.sc.slice();
         this.hist = s.h.map(h => [...h].map(Number));
         if (this.phase !== 'pick') this.aim = null;
+    }
+
+    soundFrame(me) {
+        // both players pick at the same time: one chime per penalty
+        if (this.phase === 'pick' && this._chimeN !== this.n) {
+            this.sfx('your-turn', { delay: this._chimeN === undefined ? 0.7 : 0 });
+            this._chimeN = this.n;
+        }
+        if (this.phase !== 'show' || !this.show || this.playN !== this.n) return;
+        if (!this._cue || this._cue.n !== this.n) this._cue = { n: this.n, i: 0 };
+        const goal = this.show.goal, good = goal === (this.shooter === me), IN = RUN_MS + FLY_MS;
+        const cues = [
+            [0, 'whistle', 1], [RUN_MS, 'ball-kick', 1], [RUN_MS + 60, 'whoosh', 0.5],
+            [IN, goal ? 'net' : 'keeper-save', 1], [IN + 60, good ? 'goal-cheer' : 'crowd-groan', 1]
+        ];
+        const t = this.elapsedMs - this.playAt;
+        while (this._cue.i < cues.length && t >= cues[this._cue.i][0]) {
+            const [at, name, vol] = cues[this._cue.i++];
+            if (t - at < 400) this.sfx(name, { vol });          // not after joining late
+        }
     }
 
     getHud() {

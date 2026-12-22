@@ -217,6 +217,8 @@ export class DiscGame extends Minigame {
     startPlay(n, p, vx, vy, start, pending) {
         this.play = { n, p, vx, vy, start, pending, sim: simulateShot(this.discs, { p, vx, vy }, this.court) };
         this.played = n;
+        this.play.hit = 0;                      // next entry of sim.hits to hear
+        if (this.elapsedMs - start < 300) this.sfx('disc-slide', { vol: 0.4 + 0.6 * Math.hypot(vx, vy) / this.court.vmax, jitter: 0.05 });
         this.pull = null; this.myAim = null;
     }
 
@@ -246,6 +248,20 @@ export class DiscGame extends Minigame {
         return a.map((d, j) => ({
             p: sim.ps[j], x: d[0] + (b[j][0] - d[0]) * k, y: d[1] + (b[j][1] - d[1]) * k, s: d[2] + (b[j][2] - d[2]) * k
         }));
+    }
+
+    /** Client: the hits of the roll on screen, and the chime when it is your shot. */
+    soundFrame() {
+        if (this.animating() && this.play) {
+            const p = this.play, f = (this.elapsedMs - p.start) / FRAME_MS;
+            while (p.hit < p.sim.hits.length && f >= p.sim.hits[p.hit].f) {
+                const h = p.sim.hits[p.hit++];
+                if (f - h.f > 20) continue;                     // joined late
+                if (h.type === 'fall') this.sfx('disc-fall');
+                else if (h.v > 15) this.sfx(h.type === 'wall' ? 'disc-wall' : 'disc-hit', { vol: Math.min(1, 0.2 + h.v / 450), jitter: 0.05 });
+            }
+        }
+        this.turnChime(this.canShoot(), this._chimed === undefined ? 0.7 : 0);
     }
 
     getHud() { return this.sudden > 0 ? 'Sudden death' : null; }

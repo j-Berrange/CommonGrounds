@@ -21,6 +21,7 @@ export class ClosestToTheDot extends DiscGame {
         controls: [{ type: 'drag', id: 'shot' }],
         twoEnded: false,
         assets: [],
+        sounds: ['disc-slide', 'disc-hit', 'disc-wall'],
         enabled: true,
         interpolate: []
     };

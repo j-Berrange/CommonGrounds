@@ -35,6 +35,7 @@ export class Sumo extends Minigame {
         ],
         twoEnded: false,
         assets: [],
+        sounds: ['whoosh', 'sumo-hit', 'sumo-fall', 'sumo-rumble'],
         enabled: true,
         interpolate: ['pk', 'r'],
         predict: true
@@ -251,6 +252,26 @@ export class Sumo extends Minigame {
 
     visualState() {
         return { p0: [this.pos[0].x, this.pos[0].y], p1: [this.pos[1].x, this.pos[1].y] };
+    }
+    soundEvents(a, b, me) {
+        const ev = [];
+        if (a.ph === 'banner' && b.ph === 'play' && b.rd > 1) ev.push({ s: 'count-go', k: 'p' + me, vol: 0.7 });
+        if (a.ph === 'play' && b.ph === 'result' && b.lr) {
+            if (b.lr.why === 'out') ev.push({ s: 'sumo-fall', k: 'p' + (1 - b.lr.w), sure: true });
+            if (!b.ov) ev.push({ s: b.lr.w === me ? 'round-win' : 'round-lose', k: 'p' + me, sure: true, delay: 0.7 });
+        }
+        if (a.ph !== 'play') return ev;
+        for (const i of [0, 1]) if (b.dr[i] > a.dr[i]) ev.push({ s: 'whoosh', k: 'p' + i, vol: i === me ? 1 : 0.6, gap: 400 });
+        const dv = [0, 1].map(i => Math.hypot(b.vel[i][0] - a.vel[i][0], b.vel[i][1] - a.vel[i][1]));
+        const d = Math.hypot(b.pos[0][0] - b.pos[1][0], b.pos[0][1] - b.pos[1][1]);
+        if (d < 2 * PUCK_R + 6 && Math.min(dv[0], dv[1]) > 90) {
+            ev.push({ s: 'sumo-hit', k: 'p' + (1 - me), vol: Math.min(1, 0.2 + Math.min(dv[0], dv[1]) / 500), jitter: 0.05, gap: 200 });
+        }
+        return ev;
+    }
+    /** A low rumble while the platform shrinks. */
+    soundFrame() {
+        if (this.phase === 'play' && this.platR < R0 && this.platR > MIN_R) this.sfxLoop('sumo-rumble');
     }
     ownKeys(me) { return ['p' + me]; }
     /** The opponent in the server's past while apart, predicted when close (so pushes line up). */

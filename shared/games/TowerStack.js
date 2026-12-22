@@ -35,6 +35,7 @@ export class TowerStack extends Minigame {
         controls: [{ type: 'tap', id: 'drop', keys: ['Space'] }],
         twoEnded: false,
         assets: [],
+        sounds: ['block-land', 'block-cut', 'block-miss', 'perfect', 'buzzer'],
         enabled: true,
         interpolate: []
     };
@@ -79,11 +80,14 @@ export class TowerStack extends Minigame {
             this.missed = true;
             this.done = true;
             this.pop = { text: 'Missed!', at: t, big: true };
+            this.sfx('block-miss');
             return;
         }
+        this.sfx('block-land', { jitter: 0.04 });
         if (Math.abs(d) <= PERFECT) {
             this.perfects += 1;
             this.streak += 1;
+            this.sfx('perfect', { rate: 1 + 0.06 * Math.min(8, this.streak - 1) });      // higher with every one in a row
             const nw = this.streak >= 3 ? Math.min(BASE_W, w + GROW) : w;
             this.blocks.push({ x: top.x, w: nw });
             this.pop = { text: this.streak >= 2 ? `Perfect x${this.streak}` : 'Perfect', at: t, big: true };
@@ -94,6 +98,7 @@ export class TowerStack extends Minigame {
             // the piece that hangs over
             this.falling.push({ x: top.x + d / 2 + Math.sign(d) * (nw + Math.abs(d)) / 2, w: Math.abs(d), level, dir: Math.sign(d), at: t });
             this.pop = null;
+            this.sfx('block-cut', { delay: 0.05 });
         }
         this.count += 1;
         if (this.playerIndex === 0 || this.playerIndex === 1) this.scores[this.playerIndex] = this.count;
@@ -103,7 +108,7 @@ export class TowerStack extends Minigame {
 
     step() {
         if (this.isServer || this.done) return;
-        if (this.elapsedMs >= ROUND_MS) this.done = true;
+        if (this.elapsedMs >= ROUND_MS) { this.done = true; this.sfx('buzzer'); }
     }
 
     // ---- reporting ----

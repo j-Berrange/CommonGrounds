@@ -117,6 +117,17 @@ Whitespace is collapsed and trimmed, text is cut at 500 characters, and empty ca
 
 Extra files for duel games (sounds, images, levels) go here, one folder per game id: `shared/minigameFiles/<id>/`. No game uses this at the moment, so the folder does not exist yet.
 
+### Sounds and music
+
+Sounds only play in duels. Everything is mixed low, because players are usually on a video call, and the music is far below speech.
+
+- `client/scripts/audio/sounds.js` lists every effect with its volume, the songs, and the stand-ins (sounds without their own recording that use another one).
+- `client/sounds/` and `client/music/` hold the files the game downloads. Make them from the original recordings with `node tools/prepareSounds.js "<folder>"` (needs ffmpeg; the originals are only read). It trims silence, makes all effects about equally loud and shrinks the songs.
+- **New effect:** put `<name>.mp3` or `.wav` in the folder with the originals, add `<name>` to `SOUNDS` (and remove it from `STAND_INS`), run the tool.
+- **New song:** put it in the `music` subfolder, add its name to `SONGS`, run the tool.
+- **Volume:** `MASTER` and `MUSIC` at the top of `client/scripts/audio/audio.js`.
+- The song and its starting point (somewhere in the first half) come from the duel's seed: random per duel, the same on both phones. It fades in at GO, loops, and stops on a pause and at the result.
+
 ## 5. Adding a minigame
 
 1. Read `shared/games/Minigame.js` and one existing game of the same `kind` (for example `QuickDraw.js` for `event`, `HeadSoccer.js` for `realtime`, `ConnectFour.js` for `turn`, `MemoryRace.js` for `solo`). Copy its structure.
@@ -124,6 +135,7 @@ Extra files for duel games (sounds, images, levels) go here, one folder per game
 3. Implement `init`, `onInput`, `step`, `getSnapshot`, `applySnapshot`, `isFinished`, `onTimeUp` and `render`. Add `getProgress` for `solo` games. Use `this.rng`, never `Math.random`. Validate every input in `onInput` (ranges, rates, whose turn it is).
 4. Make sure the game always ends with exactly one winner: a time cap in `meta.maxDurationMs`, and a tie-break in `onTimeUp`.
 5. If the game needs files (sounds, images, levels), put them in `shared/minigameFiles/<id>/`, list the ones the client needs in `meta.assets`, load them in `loadAssets`, and describe the folder format in the README.
+   For sound effects, list their names in `meta.sounds` and follow the SOUND part of the header in `Minigame.js`.
 6. Add one line to the array in `shared/games/registry.js`: `import { <ClassName> } from "./<ClassName>.js";` and add `<ClassName>` to `MINIGAMES`.
 7. Test it without a second player: open `/?duel=<id>` while the server runs with `DEBUG_DUELS=1`. The server then starts a duel against a bot that sends random valid inputs (every game's `meta.controls` is enough for the bot to do that). Play it on a phone-sized window and on a PC window.
 8. Do not edit `duelRunner.js`, `duelScreen.js`, `controls.js`, `netSync.js`, `rooms.js` or `main.js` to add a game. If the game truly needs a framework change, make the change generic (new control type, new hook on the base class with a default that does nothing) and document it in the base class.
@@ -138,5 +150,5 @@ Before step 7 it also helps to run `node tools/simulateGames.js --file shared/ga
 client/      the browser app (plain ES modules, no build step)
 server/      Express 5 + ws: rooms, duel runner, packs loading
 shared/      code and data used by both sides: deck logic, messages, the minigames, packs.json
-tools/       the game harness
+tools/       the game harness, the sound file tool
 ```

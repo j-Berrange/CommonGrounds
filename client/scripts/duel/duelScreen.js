@@ -6,6 +6,8 @@ import { messageType } from '/shared/networkMessages.js';
 import { flow, EASE, wait, reducedMotion } from '../ui/motion.js';
 import { Controls, isTouchDevice } from './controls.js';
 import { NetSync } from './netSync.js';
+import { DUEL_SOUNDS } from '../audio/sounds.js';
+import { primeAudio, preload, play, GameSound, pickSong, preloadMusic, startMusic, stopMusic, audioLog, audioState } from '../audio/audio.js';
 
 const W = 540, H = 960;
 let registryPromise = null;
@@ -14,19 +16,6 @@ let registryPromise = null;
 export function loadRegistry() {
     if (!registryPromise) registryPromise = import('/shared/games/registry.js').then(m => m.MINIGAMES);
     return registryPromise;
-}
-
-let audioCtx = null;
-/** One shared AudioContext, created on the first user gesture (autoplay rules). */
-export function primeAudio() {
-    try {
-        if (!audioCtx) {
-            const AC = window.AudioContext || window.webkitAudioContext;
-            if (AC) audioCtx = new AC();
-        }
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => { });
-    } catch (e) { audioCtx = null; }
-    return audioCtx;
 }
 
 function el(tag, cls, text) {
@@ -53,6 +42,7 @@ export class DuelScreen {
         this.conn = conn;
         this.active = false;
         this.game = null;
+        this.audio = { log: audioLog, state: audioState };     // for debugging and tests
     }
 
     // ------------------------------------------------------------------ build
@@ -132,6 +122,8 @@ export class DuelScreen {
         this.lastReportAt = 0;
         this.reportedDone = false;
         this.lastStateAt = 0;
+        this.lastLeft = null;
+        this.song = pickSong(data.seed);
         this.flipped = !!data.twoEnded && data.playerIndex === 1;
         this.colors = cssColors();
         document.body.classList.add('in-duel');
@@ -171,6 +163,8 @@ export class DuelScreen {
             if (!G) throw new Error(`This page does not know the game "${data.gameId}". Reload the page.`);
             if (token !== this.token) return;
             this.G = G;
+            preload([...DUEL_SOUNDS, ...(G.meta.sounds || [])]);
+            preloadMusic(this.song.song);
             const game = new G({ seed: data.seed, playerNames: data.playerNames, playerIndex: data.playerIndex, extra: data.extra, isServer: false });
             game.attachClock(() => this.conn.serverNow());
             await game.init();
@@ -181,6 +175,7 @@ export class DuelScreen {
             await game.loadAssets(api);
             if (token !== this.token) { game.destroy(); return; }
             this.game = game;
+            game.snd = this.snd = new GameSound();
             this.net = new NetSync(G.meta);
             // prediction: this client runs the simulation too and corrects it with the server's state
             this.predict = G.meta.kind === 'realtime' && !!G.meta.predict;
@@ -188,7 +183,7 @@ export class DuelScreen {
             this.seq = 0;
             this.inputLog = [];
             // timeline for drawing: auth = server states (exact past), pred = predicted ticks after the newest one
-            this.tl = { auth: [], pred: [], lastSt: -1, w: {}, lag: null, ages: [], past: 0 };
+            this.tl = { auth: [], pred: [], lastSt: -1, w: {}, lag: null, ages: [], past: 0, authS: null, evS: null, heard: [] };
             if (this.predict) this.conn.keepSyncing(true);
             this.controls = new Controls({
                 meta: G.meta, custom: G.customControls, canvas: this.canvas, surface: this.arena, strip: this.strip,
@@ -286,6 +281,7 @@ export class DuelScreen {
             o.replaceChildren();
             o.className = 'duel-overlay clear';
             if (this.controls) this.controls.setEnabled(true);
+            this.playMusic();
             return;
         }
         const run = async () => {
@@ -300,6 +296,8 @@ export class DuelScreen {
                 await until(when);
                 if (!this.active || this.startAt !== startAt) return;
                 num.textContent = label;
+                play(label === 'GO' ? 'count-go' : 'count-beep');
+                if (label === 'GO') this.playMusic();
                 if (label === 'GO') {
                     o.className = 'duel-overlay clear';
                     if (this.controls) this.controls.setEnabled(true);
@@ -314,6 +312,12 @@ export class DuelScreen {
             }
         };
         run();
+    }
+
+    /** Background music, only while a duel is being played: a random song from a random point. */
+    playMusic() {
+        if (!this.active || this.ended || this.paused) return;
+        startMusic(this.song.song, this.song.at, () => this.elapsed() / 1000);
     }
 
     // ------------------------------------------------------------------ messages
@@ -359,7 +363,7 @@ export class DuelScreen {
             g.elapsedMs = this.simTime;
             g.step(DT);
             g.snapToState();
-            this.record(this.tl.pred, this.simTime);
+            this.record(this.tl.pred, this.simTime, this.stepEvents());
             n++;
         }
         // far behind (the tab was in the background): jump; the next state from the server fixes the world
@@ -368,11 +372,49 @@ export class DuelScreen {
         if (p.length > 60) p.splice(0, p.length - 60);
     }
 
-    /** Adds the drawn objects of the simulation now (time t) to a timeline list. */
-    record(list, t) {
+    /** Adds the drawn objects of the simulation now (time t), and the sounds of that tick, to a timeline list. */
+    record(list, t, ev = null) {
         const g = this.game;
         const v = g.visualState();
-        if (v) list.push({ t, v, mk: g.resetMark() });
+        if (v) list.push({ t, v, mk: g.resetMark(), ev, auth: list === this.tl.auth });
+    }
+
+    /** The sounds between two states one tick apart: [{ s, k, ... }] (Minigame.soundEvents). */
+    diffEvents(a, b) {
+        if (!a || !b) return null;
+        try { const ev = this.game.soundEvents(a, b, this.data.playerIndex); return ev && ev.length ? ev : null; } catch (e) { return null; }
+    }
+
+    /** The sounds of the predicted tick that was just simulated. */
+    stepEvents() {
+        const s = this.game.getState(), ev = this.diffEvents(this.tl.evS, s);
+        this.tl.evS = s;
+        return ev;
+    }
+
+    /**
+     * Predicted games: plays the sound of each tick when the object it belongs to is DRAWN at that tick.
+     * The timeline is rebuilt on every state from the server, so the same sound comes by many times,
+     * sometimes a few ticks earlier or later: one played within `gap` ms of it is the same one.
+     */
+    playEvents() {
+        const tl = this.tl;
+        if (tl.now === undefined) return;
+        for (const list of [tl.auth, tl.pred]) {
+            for (const e of list) {
+                if (!e.ev) continue;
+                for (const v of e.ev) {
+                    if (v.sure && !e.auth) continue;            // results wait for the server
+                    const drawn = tl.past + (tl.w[v.k] ?? 1) * (tl.now - tl.past);
+                    if (e.t > drawn || e.t < drawn - (v.sure ? 900 : 350)) continue;
+                    const id = v.s + '|' + v.k, gap = v.gap || 110;
+                    if (tl.heard.some(h => h.id === id && Math.abs(h.t - e.t) < gap)) continue;
+                    tl.heard.push({ id, t: e.t });
+                    this.snd.play(v.s, v);
+                }
+            }
+        }
+        if (tl.heard.length > 60) tl.heard.splice(0, tl.heard.length - 40);
     }
 
     /**
@@ -389,9 +431,11 @@ export class DuelScreen {
         const target = Math.max(this.simTime, st);
         g.setState(d.s);
         // the server's state is exact history: keep it (about 1 s) for objects drawn in the past
-        if (st <= tl.lastSt - 0.01) tl.auth = [];        // older than what we had (resume): start over
+        if (st <= tl.lastSt - 0.01) { tl.auth = []; tl.authS = null; tl.heard = []; }    // older than what we had (resume): start over
         if (st > tl.lastSt + 0.01 || !tl.auth.length) {
-            this.record(tl.auth, st);
+            // states come once per tick; after a gap (reconnect, background tab) there is nothing to compare
+            this.record(tl.auth, st, st - tl.lastSt < DT * 6 ? this.diffEvents(tl.authS, d.s) : null);
+            tl.authS = d.s;
             tl.lastSt = st;
             // how old the state is on arrival: the past is drawn just behind the late ones (jitter)
             tl.ages.push(this.elapsed() - st);
@@ -399,6 +443,7 @@ export class DuelScreen {
         }
         while (tl.auth.length > 2 && tl.auth[0].t < st - 1000) tl.auth.shift();
         tl.pred = [];
+        tl.evS = d.s;
         let t = st;
         g.elapsedMs = t;
         const log = this.inputLog;
@@ -411,7 +456,7 @@ export class DuelScreen {
             g.elapsedMs = t;
             g.step(DT);
             g.snapToState();
-            this.record(tl.pred, t);
+            this.record(tl.pred, t, this.stepEvents());
             applyUpTo(t);
             n++;
         }
@@ -543,6 +588,8 @@ export class DuelScreen {
                 this.pausedElapsed = this.elapsed();
                 if (this.controls) this.controls.setEnabled(false);
                 try { this.game && this.game.onPause(); } catch (e) { /* ignore */ }
+                if (this.snd) this.snd.setMuted(true);
+                stopMusic();
             }
             this.showPause(waitingFor, secondsLeft);
         } else {
@@ -551,6 +598,8 @@ export class DuelScreen {
             if (this.pauseEl) { this.pauseEl.remove(); this.pauseEl = null; }
             if (this.controls && this.startAt && this.conn.serverNow() >= this.startAt) this.controls.setEnabled(true);
             try { this.game && this.game.onResume(); } catch (e) { /* ignore */ }
+            if (this.snd) this.snd.setMuted(false);
+            if (this.startAt && this.conn.serverNow() >= this.startAt) this.playMusic();
         }
     }
 
@@ -583,6 +632,9 @@ export class DuelScreen {
     /** Shows "[Name] wins!" for 2.2 s. Resolves when the screen should flow back to the table. */
     async showResult({ winnerName, winnerIndex, reason, loserName }) {
         this.ended = true;
+        stopMusic();
+        if (this.snd) this.snd.setMuted(true);
+        play(winnerIndex === this.data.playerIndex ? 'duel-win' : 'duel-lose', { delay: 0.15 });
         if (this.controls) this.controls.setEnabled(false);
         if (this.pauseEl) { this.pauseEl.remove(); this.pauseEl = null; }
         const o = this.overlay;
@@ -620,6 +672,8 @@ export class DuelScreen {
     }
 
     destroyGame() {
+        stopMusic();
+        if (this.snd) { this.snd.setMuted(true); this.snd = null; }
         cancelAnimationFrame(this.raf);
         this.conn.keepSyncing(false);
         this.raf = 0;
@@ -674,7 +728,12 @@ export class DuelScreen {
                 alpha = a;
                 if (snap) g.applySnapshot(snap);
             }
+            if (started && !this.paused && !this.ended) {
+                if (this.predict) this.playEvents();
+                g.soundFrame(this.data.playerIndex);
+            }
         } catch (e) { console.error('duel frame failed', e); }
+        this.snd.update();
 
         this.checkLag(started);
 
@@ -700,6 +759,11 @@ export class DuelScreen {
             if (this.scoreEls[i].textContent !== s) this.scoreEls[i].textContent = s;
         }
         const left = started ? Math.max(0, Math.ceil((this.cap - elapsed) / 1000)) : Math.ceil(this.cap / 1000);
+        if (left !== this.lastLeft) {
+            // the last five seconds of the game clock
+            if (this.lastLeft !== null && left <= 5 && left >= 1 && started && !this.ended && !this.paused) play('time-tick');
+            this.lastLeft = left;
+        }
         const tl = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
         if (this.timeEl.textContent !== tl) this.timeEl.textContent = tl;
         let hud = null;

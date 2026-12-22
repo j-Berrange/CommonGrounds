@@ -51,6 +51,7 @@ export class Racing extends Minigame {
         ],
         twoEnded: false,
         assets: [],
+        sounds: ['car-engine', 'car-bump', 'lap'],
         enabled: true,
         interpolate: ['x0', 'y0', 'v0', 'x1', 'y1', 'v1'],
         predict: true
@@ -250,6 +251,22 @@ export class Racing extends Minigame {
 
     visualState() {
         return { c0: [this.cars[0].x, this.cars[0].y, this.cars[0].h], c1: [this.cars[1].x, this.cars[1].y, this.cars[1].h] };
+    }
+    soundEvents(a, b, me) {
+        const ev = [];
+        if (b.l[me] > a.l[me] && b.l[me] < LAPS) ev.push({ s: 'lap', k: 'c' + me, gap: 1000 });
+        const p = b.c[0], q = b.c[1];
+        if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 2 * CAR_R + 6) {
+            const dv = [0, 1].map(i => Math.hypot(b.c[i][3] - a.c[i][3], b.c[i][4] - a.c[i][4]));
+            if (Math.min(dv[0], dv[1]) > 25) ev.push({ s: 'car-bump', k: 'c' + (1 - me), vol: Math.min(1, 0.3 + Math.min(dv[0], dv[1]) / 250), jitter: 0.06, gap: 250 });
+        }
+        return ev;
+    }
+    /** Your own engine: higher and a little louder with speed. */
+    soundFrame(me) {
+        if (this.winner !== null) return;
+        const f = Math.min(1, Math.abs(this.sp[me]) / MAX_V);
+        this.sfxLoop('car-engine', { vol: 0.35 + 0.4 * f, rate: 0.7 + 0.7 * f });
     }
     ownKeys(me) { return ['c' + me]; }
     /** The other car in the server's past unless it is close to yours (so bumps line up). */

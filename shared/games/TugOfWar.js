@@ -22,6 +22,7 @@ export class TugOfWar extends Minigame {
         controls: [{ type: 'tap', id: 'tap', keys: ['Space'] }],
         twoEnded: false,
         assets: [],
+        sounds: ['rope-pull'],
         enabled: true,
         interpolate: []
     };
@@ -46,6 +47,7 @@ export class TugOfWar extends Minigame {
         if (!this.isServer) {                           // client prediction: a small pull flash at once
             if (this.over) return;
             this.flashAt = this.elapsedMs;
+            this.sfx('rope-pull', { jitter: 0.12 });
             const dir = this.playerIndex === 0 ? 1 : -1;
             this.nudge = Math.max(-0.6, Math.min(0.6, this.nudge + dir * 0.4));
             return;

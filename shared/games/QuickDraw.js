@@ -22,6 +22,7 @@ export class QuickDraw extends Minigame {
         controls: [{ type: 'tap', id: 'tap', keys: ['Space'] }],
         twoEnded: false,
         assets: [],
+        sounds: ['draw-bell', 'draw-shot', 'wrong'],
         enabled: true,
         interpolate: []
     };
@@ -51,6 +52,9 @@ export class QuickDraw extends Minigame {
     onInput(playerIndex, input) {
         if (!input || input.id !== 'tap') return;
         if (!this.isServer) {                       // client prediction: show own tap at once
+            if (this.localTapRound !== this.round && this.round >= 1 && (this.phase === 'wait' || this.phase === 'draw')) {
+                this.sfx(this.elapsedMs >= this.drawAt ? 'draw-shot' : 'wrong');
+            }
             this.localTapRound = this.round;
             return;
         }
@@ -119,8 +123,30 @@ export class QuickDraw extends Minigame {
     applySnapshot(s) {
         if (!s) return;
         if (s.round !== this.round) { this.shownAt = null; this.shownRound = -1; }
+        else this.resultSounds(s);
         this.phase = s.phase; this.round = s.round; this.drawAt = s.drawAt; this.resultUntil = s.resultUntil;
         this.scores = s.scores; this.last = s.last; this.overtime = s.overtime; this.tapped = s.tapped;
+    }
+
+    /** Client: the opponent's tap and the result of the round. */
+    resultSounds(s) {
+        const me = this.playerIndex, other = 1 - me;
+        const early = s.last && s.last.falseStart === other;
+        if (s.tapped && s.tapped[other] && !(this.tapped && this.tapped[other])) {
+            this.sfx(s.phase === 'result' && early ? 'wrong' : 'draw-shot', { vol: 0.5, rate: 0.9 });
+        }
+        if (s.phase !== 'result' || this.phase === 'result' || !s.last || s.last.winner === null) return;
+        if (s.scores[s.last.winner] >= WINS_NEEDED) return;         // the duel's own win or lose sound follows
+        this.sfx(s.last.winner === me ? 'round-win' : 'round-lose', { delay: 0.45 });
+    }
+
+    soundFrame() {
+        // the bell, in the same frame that first draws DRAW!
+        if (this.round < 1 || this._bell === this.round || (this.phase !== 'wait' && this.phase !== 'draw')) return;
+        const late = this.elapsedMs - this.drawAt;
+        if (late < 0) return;
+        this._bell = this.round;
+        if (late < 400 && this.localTapRound !== this.round) this.sfx('draw-bell');
     }
 
     prepareInput(input) {
