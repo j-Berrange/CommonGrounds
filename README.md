@@ -23,7 +23,6 @@ Other scripts:
 | `npm run test:games` | Plays every minigame bot against bot, 6 times each, on a fake clock (takes seconds). Fails on any exception or a duel without exactly one winner. |
 | `node tools/simulateGames.js headSoccer --runs 20 --verbose` | One game, more runs, with a log per run. |
 | `node tools/simulateGames.js --file shared/games/Foo.js` | A game that is not in `registry.js` yet. |
-| `node tools/makeTestSong.js` | Regenerates the Für Elise test song for piano tiles (needs `ffmpeg` on the PATH). |
 
 ## 2. Deploy
 
@@ -116,49 +115,7 @@ Whitespace is collapsed and trimmed, text is cut at 500 characters, and empty ca
 
 ## 4. The minigame files: `shared/minigameFiles/`
 
-All extra files for duel games live here, one folder per game id. For now only `pianoTiles/` is used:
-
-```
-shared/minigameFiles/pianoTiles/
-  songs.json
-  fur-elise.mp3
-  fur-elise.mid
-```
-
-```json
-{
-  "songs": [
-    {
-      "id": "fur-elise",
-      "title": "Für Elise",
-      "composer": "Beethoven",
-      "mp3": "fur-elise.mp3",
-      "mid": "fur-elise.mid",
-      "melodyTrack": 0,
-      "offsetMs": 0,
-      "startAtMs": 0,
-      "lengthMs": 75000
-    }
-  ]
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `id` | unique, used in URLs |
-| `title`, `composer` | shown on the intro screen |
-| `mp3`, `mid` | file names in the same folder |
-| `melodyTrack` | optional: MIDI track index or name holding the melody |
-| `offsetMs` | optional: shifts every tile; positive = later. Use it when the MP3 has silence at the start that the MIDI does not. |
-| `startAtMs`, `lengthMs` | optional: which part of the song is played in a duel (default from 0, 75 s) |
-
-MIDI type 0 or 1 both work. The MIDI and the MP3 must line up in time, and the easiest way to get that is to export the MP3 from the same MIDI (for example in MuseScore).
-
-How the chart is built at server start: the melody track is the one named in `melodyTrack`, else the first track whose name contains "melody", else the track with the most notes. Each note is one tile; notes that start within 60 ms of each other keep only the highest. The distinct pitches are split into 4 equal groups, low on the left, and a third tile in a row in the same lane moves to the nearest free lane when the pitch changes. A note of 400 ms or longer is a hold tile. A song with a missing MP3 or an unreadable MIDI is skipped with a warning; if no song is usable, piano tiles is left out of the random pick.
-
-The folder currently holds `fur-elise-test.mid` / `.mp3`, a generated public-domain test song (`node tools/makeTestSong.js`). Replace it with real songs by adding the files and listing them in `songs.json`.
-
-Piano tiles tie-break: higher score, then higher max combo, then fewer misses, then a coin flip from the duel's seed. The spec's last step ("then a quick draw round") is simplified to the seeded coin flip.
+Extra files for duel games (sounds, images, levels) go here, one folder per game id: `shared/minigameFiles/<id>/`. No game uses this at the moment, so the folder does not exist yet.
 
 ## 5. Adding a minigame
 
@@ -166,7 +123,7 @@ Piano tiles tie-break: higher score, then higher max combo, then fewer misses, t
 2. Create `shared/games/<ClassName>.js` with `export class <ClassName> extends Minigame`. Fill in `static meta` with a new unique `id`.
 3. Implement `init`, `onInput`, `step`, `getSnapshot`, `applySnapshot`, `isFinished`, `onTimeUp` and `render`. Add `getProgress` for `solo` games. Use `this.rng`, never `Math.random`. Validate every input in `onInput` (ranges, rates, whose turn it is).
 4. Make sure the game always ends with exactly one winner: a time cap in `meta.maxDurationMs`, and a tie-break in `onTimeUp`.
-5. If the game needs files (sounds, images, songs, levels), put them in `shared/minigameFiles/<id>/`, list the ones the client needs in `meta.assets`, load them in `loadAssets`, and describe the folder format in the README.
+5. If the game needs files (sounds, images, levels), put them in `shared/minigameFiles/<id>/`, list the ones the client needs in `meta.assets`, load them in `loadAssets`, and describe the folder format in the README.
 6. Add one line to the array in `shared/games/registry.js`: `import { <ClassName> } from "./<ClassName>.js";` and add `<ClassName>` to `MINIGAMES`.
 7. Test it without a second player: open `/?duel=<id>` while the server runs with `DEBUG_DUELS=1`. The server then starts a duel against a bot that sends random valid inputs (every game's `meta.controls` is enough for the bot to do that). Play it on a phone-sized window and on a PC window.
 8. Do not edit `duelRunner.js`, `duelScreen.js`, `controls.js`, `netSync.js`, `rooms.js` or `main.js` to add a game. If the game truly needs a framework change, make the change generic (new control type, new hook on the base class with a default that does nothing) and document it in the base class.
@@ -181,5 +138,5 @@ Before step 7 it also helps to run `node tools/simulateGames.js --file shared/ga
 client/      the browser app (plain ES modules, no build step)
 server/      Express 5 + ws: rooms, duel runner, packs loading
 shared/      code and data used by both sides: deck logic, messages, the minigames, packs.json
-tools/       the game harness and the test song generator
+tools/       the game harness
 ```

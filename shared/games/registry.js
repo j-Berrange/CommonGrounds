@@ -12,7 +12,6 @@ import { LightCycles } from './LightCycles.js';
 import { TankRicochet } from './TankRicochet.js';
 import { HeadSoccer } from './HeadSoccer.js';
 import { Racing } from './Racing.js';
-import { PianoTiles } from './PianoTiles.js';
 import { Shuffleboard } from './Shuffleboard.js';
 import { ClosestToTheDot } from './ClosestToTheDot.js';
 import { TowerStack } from './TowerStack.js';
@@ -30,7 +29,6 @@ export const MINIGAMES = [
     TankRicochet,
     HeadSoccer,
     Racing,
-    PianoTiles,
     Shuffleboard,
     ClosestToTheDot,
     TowerStack,
