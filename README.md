@@ -119,15 +119,19 @@ Extra files for duel games (sounds, images, levels) go here, one folder per game
 
 ### Sounds and music
 
-Sounds only play in duels. Everything is mixed low, because players are usually on a video call, and the music is far below speech.
+Sound effects and music play on the main screen and in duels. Everything is mixed low, because players are usually on a video call, and the music is far below speech.
 
 - `client/scripts/audio/sounds.js` lists every effect with its volume, the songs, and the stand-ins (sounds without their own recording that use another one).
 - `client/sounds/` and `client/music/` hold the files the game downloads. Make them from the original recordings with `node tools/prepareSounds.js "<folder>"` (needs ffmpeg; the originals are only read). It trims silence, makes all effects about equally loud and shrinks the songs.
 - **New effect:** put `<name>.mp3` or `.wav` in the folder with the originals, add `<name>` to `SOUNDS` (and remove it from `STAND_INS`), run the tool.
-- **New song:** put it in the `music` subfolder, add its name to `SONGS`, run the tool.
-- **Mute:** the speaker button in the header (it replaces Packs during a duel) silences everything on that phone and is remembered.
+- **Main screen effects:** `main-card-flip` plays when a card you pulled turns over, `popup` when the other player accepted a card and you are asked Nah or Duel. Their files in `client/sounds/` are the original recordings and the only copies: they are marked `original` in `SOUNDS`, the tool never touches them, and `vol` alone sets how loud they are.
+- **New duel song:** put it in the `music` subfolder, add its name to `SONGS`, run the tool.
+- **New menu song:** put the `.mp3` in `client/music/` yourself and add its name to `MENU_SONGS` with a gain that makes it as loud as the others. The tool never touches menu songs; the files in `client/music/` are the originals.
+- **Mute:** the speaker button silences everything on that phone and is remembered. It is at the bottom right of the main screen, and in the header during a duel (in the place of Packs).
 - **Volume:** `MASTER` and `MUSIC` at the top of `client/scripts/audio/audio.js`.
-- The song and its starting point (somewhere in the first half) come from the duel's seed: random per duel, the same on both phones. It fades in at GO, loops, and stops on a pause and at the result.
+- **Menu music** starts at the first tap, because browsers allow no sound before one. The playlist is shuffled and never plays a song twice in a row.
+- **Duel music:** the song and its starting point (somewhere in the first half) come from the duel's seed: random per duel, the same on both phones. When the duel's intro opens, the menu music fades out, and then the duel song fades in. It loops, and stops on a pause and at the result. Its place in the song follows the server clock since the intro, so both phones stay together.
+- After the duel the menu playlist is shuffled again and fades in, at a random point in the first half of a song.
 
 ## 5. Adding a minigame
 
@@ -137,7 +141,7 @@ Sounds only play in duels. Everything is mixed low, because players are usually 
 4. Make sure the game always ends with exactly one winner: a time cap in `meta.maxDurationMs`, and a tie-break in `onTimeUp`.
 5. If the game needs files (sounds, images, levels), put them in `shared/minigameFiles/<id>/`, list the ones the client needs in `meta.assets`, load them in `loadAssets`, and describe the folder format in the README.
    For sound effects, list their names in `meta.sounds` and follow the SOUND part of the header in `Minigame.js`.
-6. Add one line to the array in `shared/games/registry.js`: `import { <ClassName> } from "./<ClassName>.js";` and add `<ClassName>` to `MINIGAMES`.
+6. Add one line to the array in `shared/games/registry.js`: `import { <ClassName> } from "./<ClassName>.js";` and add `<ClassName>` to `MINIGAMES`. It is then in the random pick (`meta.enabled: false` keeps it out). The pick never repeats a room's last 3 games and favours games the room has played less; both numbers are in `shared/constant.js` (`duelRecentGames`, `duelReplayWeight`).
 7. Test it without a second player: open `/?duel=<id>` while the server runs with `DEBUG_DUELS=1`. The server then starts a duel against a bot that sends random valid inputs (every game's `meta.controls` is enough for the bot to do that). Play it on a phone-sized window and on a PC window.
 8. Do not edit `duelRunner.js`, `duelScreen.js`, `controls.js`, `netSync.js`, `rooms.js` or `main.js` to add a game. If the game truly needs a framework change, make the change generic (new control type, new hook on the base class with a default that does nothing) and document it in the base class.
 

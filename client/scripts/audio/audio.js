@@ -1,8 +1,8 @@
-// All sound of the app: one AudioContext, short effects, looping effects and the duel music.
+// All sound of the app: one AudioContext, short effects, looping effects and the music (menu and duels).
 // Players are usually on a video call, so everything is mixed low and the music sits far below speech.
 // Nothing in here ever throws: a phone without sound still plays the game.
 
-import { SOUNDS, STAND_INS, SONGS } from './sounds.js';
+import { SOUNDS, STAND_INS, SONGS, MENU_SONGS } from './sounds.js';
 
 const MASTER = 0.6;             // all sound
 const MUSIC = 0.18;             // music on top of that: very soft, under a conversation
@@ -15,7 +15,9 @@ const buffers = new Map();      // url -> Promise<{ buf, from }>
 const ready = new Map();        // url -> { buf, from }
 const lastPlayed = new Map();   // name -> context time
 let muted = false;              // the player's mute button
-let music = null;               // { song, posOf, src, gain }
+let music = null;               // the wanted song: { id, song, at, seconds, onEnd, src, gain, ... }, see playSong
+let silentAt = 0;               // context time at which the last song has faded out
+let playlist = [], lastMenuSong = null;     // menu songs still to come, and the last one played
 export const audioLog = [];     // the last things played, for debugging and tests
 
 /** The shared AudioContext. Call it from a tap: browsers only allow sound after a user gesture. */
@@ -31,9 +33,11 @@ export function primeAudio() {
             fxBus = ctx.createGain(); fxBus.connect(master);
             musicBus = ctx.createGain(); musicBus.gain.value = MUSIC; musicBus.connect(master);
             document.addEventListener('visibilitychange', onVisibility);
+            ctx.addEventListener('statechange', onRunning);
         }
         // "interrupted" is what iPhones report after a phone call
         if (ctx.state !== 'running' && ctx.state !== 'closed' && !document.hidden) ctx.resume().catch(() => { });
+        beginMusic();
     } catch (e) { ctx = null; }
     return ctx;
 }
@@ -44,13 +48,13 @@ export function setAudioMuted(on) {
     if (!ctx) return;
     master.gain.cancelScheduledValues(ctx.currentTime);
     master.gain.setTargetAtTime(muted ? 0 : MASTER, ctx.currentTime, 0.03);
-    if (!muted && music && !music.src) beginMusic(music);
+    beginMusic();
 }
 
 function onVisibility() {
     if (!ctx) return;
     if (document.hidden) { ctx.suspend().catch(() => { }); return; }
-    ctx.resume().then(() => { if (music) startSource(music, 1); }).catch(() => { });   // back in step with the other phone
+    ctx.resume().then(onRunning).catch(() => { });
 }
 
 function log(what, name, vol) {
@@ -71,7 +75,7 @@ function load(url) {
             let i = 0;
             while (i < end && Math.abs(a[i]) < 0.01) i++;
             const entry = { buf, from: i < end ? Math.max(0, i / buf.sampleRate - 0.002) : 0 };
-            ready.set(url, entry);
+            if (buffers.get(url) === p) ready.set(url, entry);      // not if it was dropped meanwhile
             return entry;
         })();
         p.catch((e) => { buffers.delete(url); console.warn('sound not loaded', e); });   // try again next time
@@ -185,12 +189,16 @@ export class GameSound {
 }
 
 // ---------------------------------------------------------------------------------------- music
+// One player for the menu playlist and the duel songs. At most one song is wanted at a time (music);
+// a new one waits until the song before it has faded out completely.
 
-/**
- * The song of a duel and where it starts, from the duel's seed: random, but the same on both phones,
- * so two players who hear each other over a call never hear two different songs.
- * at = 0 .. 0.5: the starting point as a part of the song's length.
- */
+const songUrl = (song) => `/music/${song}.mp3`;
+const songGain = (song) => MENU_SONGS[song] ?? 1;
+
+/** Where a song starts, as a part of its length: somewhere in the first half. */
+const startPoint = (random) => random() * 0.5;
+
+/** The song of a duel and where it starts, from the duel's seed: random, but the same on both phones. */
 export function pickSong(seed) {
     let h = (Number(seed) >>> 0) ^ 0x9e3779b9;
     const next = () => {
@@ -199,61 +207,111 @@ export function pickSong(seed) {
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
-    return { song: SONGS[Math.floor(next() * SONGS.length)], at: next() * 0.5 };
-}
-
-const songUrl = (song) => `/music/${song}.mp3`;
-
-/** Downloads a duel's song; an earlier song is dropped, because a decoded song takes a lot of memory. */
-export function preloadMusic(song) {
-    if (!primeAudio() || muted) return;
-    for (const s of SONGS) if (s !== song) { buffers.delete(songUrl(s)); ready.delete(songUrl(s)); }
-    load(songUrl(song)).catch(() => { });
+    return { song: SONGS[Math.floor(next() * SONGS.length)], at: startPoint(next) };
 }
 
 /**
- * Fades the song in and loops it.
- * @param {string} song
- * @param {number} at             starting point, 0..0.5 of the song
- * @param {() => number} seconds  how long the music has been going (game time), keeps both phones together
+ * Duel music: one song, looped. Asking again for the same duel changes nothing.
+ * @param {number} seed           the duel's seed
+ * @param {() => number} seconds  time since a moment both phones know: it keeps them at the same place in
+ *                                the song, so two players on a call never hear two different things
  */
-export function startMusic(song, at, seconds) {
-    stopMusic();
-    if (!primeAudio()) return;
-    music = { song, at, seconds, src: null, gain: null };
-    if (!muted) beginMusic(music);
+export function startDuelMusic(seed, seconds) {
+    if (music && music.id === seed) return;
+    playSong({ id: seed, ...pickSong(seed), seconds });
 }
 
-function beginMusic(m) {
-    preloadMusic(m.song);
-    load(songUrl(m.song)).then(() => { if (music === m && !m.src) startSource(m, MUSIC_FADE_IN); }).catch(() => { });
+/** Menu music: the shuffled playlist, from a random point in its first song. Does nothing if it is already on. */
+export function startMenuMusic() {
+    if (music && music.id === 'menu') return;
+    playlist = [];
+    playSong({ id: 'menu', song: nextMenuSong(), at: startPoint(Math.random), onEnd: playNextMenuSong });
+}
+
+function playNextMenuSong() {
+    playSong({ id: 'menu', song: nextMenuSong(), at: 0, onEnd: playNextMenuSong });
+}
+
+/** Every song once in random order, then shuffled again; never the same song twice in a row. */
+function nextMenuSong() {
+    if (!playlist.length) {
+        playlist = Object.keys(MENU_SONGS);
+        for (let i = playlist.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [playlist[i], playlist[j]] = [playlist[j], playlist[i]];
+        }
+        if (playlist[0] === lastMenuSong) playlist.push(playlist.shift());
+    }
+    lastMenuSong = playlist.shift();
+    return lastMenuSong;
+}
+
+/**
+ * Fades a song in, after the current one has faded out.
+ * @param {{ id: any, song: string, at: number, seconds?: () => number, onEnd?: () => void }} m
+ *   at = starting point (part of the length), onEnd = called when the song is over (without it, it loops)
+ */
+function playSong(m) {
+    stopMusic();
+    music = { ...m, src: null, gain: null, loading: false };
+    beginMusic();
+}
+
+/** Downloads and starts the wanted song. Before the first tap and while muted it only stays wanted. */
+function beginMusic() {
+    const m = music;
+    if (!m || m.src || m.loading || !ctx || muted) return;
+    m.loading = true;
+    dropSongsExcept(songUrl(m.song));
+    load(songUrl(m.song))
+        .then(() => { m.loading = false; if (music === m && !m.src) startSource(m, MUSIC_FADE_IN); })
+        .catch(() => { setTimeout(() => { m.loading = false; }, 5000); });      // a later tap tries again
+}
+
+/** A decoded song takes a lot of memory: only the current one is kept. */
+function dropSongsExcept(keep) {
+    for (const url of [...buffers.keys()]) if (url.startsWith('/music/') && url !== keep) { buffers.delete(url); ready.delete(url); }
+}
+
+/** The sound is running (again): starts the wanted song, or puts a duel song back in step with the other phone. */
+function onRunning() {
+    if (!music || !ctx || ctx.state !== 'running') return;
+    if (!music.src) beginMusic();
+    else if (music.seconds && Math.abs(music.seconds() - (ctx.currentTime - music.zero)) > 0.2) startSource(music, 1);
 }
 
 function startSource(m, fade) {
     const e = ready.get(songUrl(m.song));
-    if (!e || !ctx || document.hidden) return;
+    if (!e || !ctx || ctx.state !== 'running' || document.hidden) return;       // onRunning tries again
     endSource(m, 0.1);
     const src = ctx.createBufferSource(), g = ctx.createGain();
-    src.buffer = e.buf; src.loop = true;
-    const d = e.buf.duration, pos = (m.at * d + Math.max(0, m.seconds())) % d, t = ctx.currentTime;
+    src.buffer = e.buf; src.loop = !m.onEnd;
+    const now = ctx.currentTime, t = Math.max(now, silentAt), d = e.buf.duration;
+    const gone = m.seconds ? m.seconds() : 0;
+    const pos = (m.at * d + (m.seconds ? Math.max(0, gone + t - now) : 0)) % d;
     g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(1, t + fade);
+    g.gain.linearRampToValueAtTime(songGain(m.song), t + fade);
     src.connect(g); g.connect(musicBus);
     src.start(t, pos);
-    m.src = src; m.gain = g;
-    log('music', `${m.song} at ${pos.toFixed(1)} of ${d.toFixed(1)} s`, MUSIC);
+    if (m.onEnd) src.onended = () => { g.disconnect(); m.src = m.gain = null; if (music === m) m.onEnd(); };
+    Object.assign(m, { src, gain: g, from: t, fade, zero: now - gone });
+    log('music', `${m.song} at ${pos.toFixed(1)} of ${d.toFixed(1)} s, in ${(t - now).toFixed(1)} s`, MUSIC * songGain(m.song));
 }
 
 function endSource(m, fade) {
     const { src, gain } = m;
     if (!src) return;
     m.src = m.gain = null;
+    src.onended = () => gain.disconnect();
     try {
-        const t = ctx.currentTime;
-        gain.gain.cancelScheduledValues(t);
+        const t = ctx.currentTime, level = Math.max(0, Math.min(1, (t - m.from) / m.fade));
+        if (!level) { src.stop(); gain.disconnect(); return; }                  // was still waiting for its turn
+        // from the level it has now: it may still be fading in
+        gain.gain.cancelScheduledValues(0);
+        gain.gain.setValueAtTime(level * songGain(m.song), t);
         gain.gain.setTargetAtTime(0, t, fade / 4);
         src.stop(t + fade * 1.5);
-        src.onended = () => gain.disconnect();
+        silentAt = Math.max(silentAt, t + fade * 1.5);
     } catch (e) { /* already stopped */ }
 }
 
@@ -266,7 +324,8 @@ export function stopMusic(fade = MUSIC_FADE_OUT) {
 /** What sounds right now, for debugging and tests. */
 export function audioState() {
     return {
-        state: ctx && ctx.state, muted, master: master ? master.gain.value : null, loaded: ready.size,
-        music: music && { song: music.song, playing: !!music.src, fade: music.gain ? music.gain.gain.value : 0 }
+        state: ctx && ctx.state, time: ctx && ctx.currentTime, silentAt, muted, master: master ? master.gain.value : null,
+        loaded: ready.size, songs: [...ready.keys()].filter(url => url.startsWith('/music/')),
+        music: music && { id: music.id, song: music.song, playing: !!music.src, from: music.from, fade: music.gain ? music.gain.gain.value : 0 }
     };
 }

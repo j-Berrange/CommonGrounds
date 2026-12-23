@@ -30,7 +30,7 @@ export class room {
     offer = null;                 // { chooserId, targetId, card }
     question = null;              // { card, askerId, answererId, closed: Set<userId> }
     duel = null;                  // { gameId, title, runner, playerIds:[id0,id1], intro }
-    lastGameIds = [];             // recent duel games, to avoid repeats
+    playedGameIds = [];           // every duel game of this room, oldest first (pickGame)
     isDebug = false;
 
     constructor(code, hostId) {

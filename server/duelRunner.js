@@ -78,14 +78,25 @@ export async function loadMinigames(filesRoot) {
     return { all: MINIGAMES, byId, prepared, pickable };
 }
 
-/** Random game, never one of the last (up to) 3 played, fewer if fewer games exist. */
-export function pickGame(pickable, lastIds) {
+/**
+ * Weighted random game. playedIds = every game this room has played, oldest first.
+ * Never one of the last duelRecentGames (fewer if fewer games exist). The rest: each earlier play
+ * multiplies a game's chance by duelReplayWeight, so unplayed games are likelier, not guaranteed.
+ */
+export function pickGame(pickable, playedIds) {
     if (!pickable.length) return null;
     const avoid = Math.min(consts.duelRecentGames, pickable.length - 1);
-    const recent = new Set(lastIds.slice(-avoid).filter(Boolean));
-    const options = avoid > 0 ? pickable.filter(G => !recent.has(G.meta.id)) : pickable;
-    const list = options.length ? options : pickable;
-    return list[Math.floor(Math.random() * list.length)];
+    const recent = new Set(avoid > 0 ? playedIds.slice(-avoid) : []);
+    const options = pickable.filter(G => !recent.has(G.meta.id));
+    const plays = options.map(G => playedIds.filter(id => id === G.meta.id).length);
+    const fewest = Math.min(...plays);      // count from the least played, so weights never shrink to 0
+    const weights = plays.map(n => consts.duelReplayWeight ** (n - fewest));
+    let roll = Math.random() * weights.reduce((sum, w) => sum + w, 0);
+    for (let i = 0; i < options.length; i++) {
+        roll -= weights[i];
+        if (roll < 0) return options[i];
+    }
+    return options[options.length - 1];     // only reachable through rounding
 }
 
 // ---------------------------------------------------------------------------------------

@@ -262,7 +262,7 @@ export class Rooms {
     // -----------------------------------------------------------------------------------
 
     async startDuel(r, forcedGame = null) {
-        const G = forcedGame || this.forceGame || pickGame(this.games.pickable, r.lastGameIds);
+        const G = forcedGame || this.forceGame || pickGame(this.games.pickable, r.playedGameIds);
         if (!G) {
             // no games at all: fall back to Nah so the room never gets stuck
             this.toAll(r, messageType.error, { message: 'No duel games are available. The chooser asks.' });
@@ -272,8 +272,7 @@ export class Rooms {
         const playerIds = [r.offer.chooserId, r.offer.targetId];
         const names = playerIds.map(id => this.nameOf(r, id));
         r.phase = 'duel';
-        r.lastGameIds.push(G.meta.id);
-        if (r.lastGameIds.length > 10) r.lastGameIds.shift();
+        r.playedGameIds.push(G.meta.id);
 
         const duel = { gameId: G.meta.id, playerIds, runner: null, bot: null, card: r.offer.card };
         const runner = new DuelRunner({

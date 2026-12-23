@@ -23,8 +23,8 @@
             <h1 class="wordmark">Common <span>Grounds</span></h1>
             <div class="top-actions">
                 <button id="packs-button" class="pill" type="button" aria-expanded="false" aria-controls="side-panel">Packs</button>
-                <!-- takes the place of Packs during a duel, the only time there is sound -->
-                <button id="sound-button" class="pill" type="button" aria-pressed="false" aria-label="Mute the sound">
+                <!-- mute: takes the place of Packs during a duel; the table has its own mute button (#table-sound-button) -->
+                <button id="sound-button" class="pill sound-btn" type="button" aria-pressed="false" aria-label="Mute the sound">
                     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z" fill="currentColor"/>
                         <path class="on" d="M15.5 9 A4.2 4.2 0 0 1 15.5 15 M18.2 6.3 A8 8 0 0 1 18.2 17.7"/>
@@ -80,6 +80,8 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="16" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="10" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
                     <span class="options-level" id="options-level">1</span>
                 </button>
+                <!-- mute; main.js puts the icon of #sound-button in it -->
+                <button class="options-btn sound-btn" id="table-sound-button" type="button" aria-pressed="false" aria-label="Mute the sound"></button>
             </div>
         </main>
 

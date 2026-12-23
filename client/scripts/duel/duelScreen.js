@@ -7,7 +7,7 @@ import { flow, EASE, wait, reducedMotion } from '../ui/motion.js';
 import { Controls, isTouchDevice } from './controls.js';
 import { NetSync } from './netSync.js';
 import { DUEL_SOUNDS } from '../audio/sounds.js';
-import { primeAudio, preload, play, GameSound, pickSong, preloadMusic, startMusic, stopMusic, audioLog, audioState } from '../audio/audio.js';
+import { primeAudio, preload, play, GameSound, startDuelMusic, startMenuMusic, stopMusic, audioLog, audioState } from '../audio/audio.js';
 
 const W = 540, H = 960;
 let registryPromise = null;
@@ -123,7 +123,8 @@ export class DuelScreen {
         this.reportedDone = false;
         this.lastStateAt = 0;
         this.lastLeft = null;
-        this.song = pickSong(data.seed);
+        this.introAt = data.readyBy - consts.duelReadyTimeoutMs;      // server time, the same on both phones
+        this.playMusic();
         this.flipped = !!data.twoEnded && data.playerIndex === 1;
         this.colors = cssColors();
         document.body.classList.add('in-duel');
@@ -164,7 +165,6 @@ export class DuelScreen {
             if (token !== this.token) return;
             this.G = G;
             preload([...DUEL_SOUNDS, ...(G.meta.sounds || [])]);
-            preloadMusic(this.song.song);
             const game = new G({ seed: data.seed, playerNames: data.playerNames, playerIndex: data.playerIndex, extra: data.extra, isServer: false });
             game.attachClock(() => this.conn.serverNow());
             await game.init();
@@ -281,7 +281,6 @@ export class DuelScreen {
             o.replaceChildren();
             o.className = 'duel-overlay clear';
             if (this.controls) this.controls.setEnabled(true);
-            this.playMusic();
             return;
         }
         const run = async () => {
@@ -297,7 +296,6 @@ export class DuelScreen {
                 if (!this.active || this.startAt !== startAt) return;
                 num.textContent = label;
                 play(label === 'GO' ? 'count-go' : 'count-beep');
-                if (label === 'GO') this.playMusic();
                 if (label === 'GO') {
                     o.className = 'duel-overlay clear';
                     if (this.controls) this.controls.setEnabled(true);
@@ -314,10 +312,10 @@ export class DuelScreen {
         run();
     }
 
-    /** Background music, only while a duel is being played: a random song from a random point. */
+    /** The duel's song, from the intro to the result (not during a pause). Its place follows the server clock. */
     playMusic() {
         if (!this.active || this.ended || this.paused) return;
-        startMusic(this.song.song, this.song.at, () => this.elapsed() / 1000);
+        startDuelMusic(this.data.seed, () => (this.conn.serverNow() - this.introAt) / 1000);
     }
 
     // ------------------------------------------------------------------ messages
@@ -599,7 +597,7 @@ export class DuelScreen {
             if (this.controls && this.startAt && this.conn.serverNow() >= this.startAt) this.controls.setEnabled(true);
             try { this.game && this.game.onResume(); } catch (e) { /* ignore */ }
             if (this.snd) this.snd.setMuted(false);
-            if (this.startAt && this.conn.serverNow() >= this.startAt) this.playMusic();
+            this.playMusic();
         }
     }
 
@@ -669,10 +667,10 @@ export class DuelScreen {
         this.root.style.transform = '';
         this.root.replaceChildren();
         document.body.classList.remove('in-duel');
+        startMenuMusic();
     }
 
     destroyGame() {
-        stopMusic();
         if (this.snd) { this.snd.setMuted(true); this.snd = null; }
         cancelAnimationFrame(this.raf);
         this.conn.keepSyncing(false);

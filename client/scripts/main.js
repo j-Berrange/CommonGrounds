@@ -13,7 +13,8 @@ import { LobbyModal } from './ui/lobbyModal.js';
 import { StealPopup } from './ui/stealPopup.js';
 import { QuestionView } from './ui/questionView.js';
 import { DuelScreen, loadRegistry } from './duel/duelScreen.js';
-import { primeAudio, setAudioMuted } from './audio/audio.js';
+import { preload, setAudioMuted, startMenuMusic } from './audio/audio.js';
+import { TABLE_SOUNDS } from './audio/sounds.js';
 import { setBusy, showLoading } from './ui/busy.js';
 
 // ---------------------------------------------------------------------------------------
@@ -33,6 +34,7 @@ const doc = {
     acceptButton: $('accept-button'),
     banner: $('question-banner'), bannerRole: $('qb-role'), bannerSub: $('qb-sub'),
     deck: $('deck'), deckLabel: $('deck-label'), optionsButton: $('options-button'), optionsLevel: $('options-level'),
+    tableSoundButton: $('table-sound-button'),
     levelPicker: $('level-picker'), levelRows: $('level-rows'),
     duel: $('duel'),
     cardLayer: $('card-layer'),
@@ -506,6 +508,7 @@ conn.on(messageType.roomState, (s) => {
         hiddenHeld: showQ && s.you.heldCard && s.you.heldCard.id !== q.card.id ? s.you.heldCard : null
     });
     if (!s.you.heldCard && !showQ && !s.you.history.length) table.showIntro();
+    const offerWasOpen = steal.current === 'steal';
     steal.hide();
     // a running duel owns the screen: after a reconnect nothing of the table (offer popups,
     // lobby, packs, level picker) may open on top of it. The offer stays decided by the duel.
@@ -516,7 +519,7 @@ conn.on(messageType.roomState, (s) => {
         modal.close();
     }
     if (s.offer && !duelRunning) {
-        if (s.offer.targetId === youId()) steal.showOffer({ fromName: s.offer.chooserName, card: s.offer.card });
+        if (s.offer.targetId === youId()) steal.showOffer({ fromName: s.offer.chooserName, card: s.offer.card, again: offerWasOpen });
         else {
             if (!s.you.heldCard) table.restore({ a: s.offer.card, history: s.you.history });
             steal.showWaiting({ toName: s.offer.targetName, card: s.offer.card });
@@ -718,22 +721,28 @@ doc.codeBox.addEventListener('click', async () => {
     }
 });
 
-// first user gesture: allow audio for duels (autoplay rules)
-// mute: all sound and music, remembered on this phone
+// mute: all sound and music, remembered on this phone. One button in the header (duels), one on the table
+const soundButtons = [doc.soundButton, doc.tableSoundButton];
+doc.tableSoundButton.append(doc.soundButton.querySelector('svg').cloneNode(true));
 function setMuted(on) {
     setAudioMuted(on);
-    doc.soundButton.setAttribute('aria-pressed', String(on));
+    for (const b of soundButtons) b.setAttribute('aria-pressed', String(on));
 }
 setMuted(load(storageKeys.muted, false) === true);
-doc.soundButton.addEventListener('click', () => {
-    const on = doc.soundButton.getAttribute('aria-pressed') !== 'true';
+for (const b of soundButtons) b.addEventListener('click', () => {
+    const on = b.getAttribute('aria-pressed') !== 'true';
     setMuted(on);
     save(storageKeys.muted, on);
-    doc.soundButton.blur();             // or Space, a game key, would press it again
+    b.blur();                           // or Space (a game key, or pull a card) would press it again
 });
 
-// every tap, not only the first: a phone call or switching apps can stop the sound again
-for (const type of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(type, primeAudio, { capture: true, passive: true });
+// the menu music waits for the first tap: browsers allow no sound before it
+startMenuMusic();
+
+// every tap, not only the first: a phone call or switching apps can stop the sound again.
+// It also loads the table's effects (once; again after a failed download)
+const wakeAudio = () => preload(TABLE_SOUNDS);
+for (const type of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(type, wakeAudio, { capture: true, passive: true });
 
 // keyboard (13)
 window.addEventListener('keydown', (e) => {
