@@ -2,6 +2,7 @@
 
 import { flow, EASE } from './motion.js';
 import { fillCard, levelColor } from './cardTable.js';
+import { play } from '../audio/audio.js';
 
 function fillMini(box, template, card) {
     box.replaceChildren(template.content.firstElementChild.cloneNode(true));
@@ -32,7 +33,8 @@ export class StealPopup {
         this.duelButton.disabled = this.nahButton.disabled = false;
     }
 
-    showOffer({ fromName, card }) {
+    /** again: this offer was already open and is only redrawn (after a reconnect), so no second sound. */
+    showOffer({ fromName, card, again = false }) {
         this.answered = false;
         this.duelButton.disabled = this.nahButton.disabled = false;
         this.stealText.replaceChildren();
@@ -42,6 +44,7 @@ export class StealPopup {
         fillMini(this.stealCard, this.miniTemplate, card);
         this.duelButton.style.setProperty('--accent', levelColor(card.level));
         this.show('steal');
+        if (!again) play('popup');
         setTimeout(() => this.duelButton.focus({ preventScroll: true }), 50);
     }
 

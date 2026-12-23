@@ -3,8 +3,9 @@
 //   node tools/prepareSounds.js "<folder>"      <folder>/*.mp3|wav and <folder>/music/*.mp3
 //
 // Effects: silence at the start and end removed, mono, all about equally loud -> client/sounds/
+//          (effects marked `original` in sounds.js are left alone: client/sounds/ has their only copy)
 // Loops:   the end is blended into the start, so they repeat without a click
-// Songs:   mono, 64 kbit/s, equally loud -> client/music/
+// Songs:   mono, 64 kbit/s, equally loud -> client/music/   (duel songs only; the menu songs there are left alone)
 // Needs ffmpeg on PATH. Names, lengths and loops: client/scripts/audio/sounds.js
 
 import { execFileSync } from 'child_process';
@@ -90,6 +91,7 @@ let bytes = 0, missing = 0;
 const done = (f, info) => { const s = fs.statSync(f).size; bytes += s; console.log(path.basename(f).padEnd(22), info.padEnd(10), `${(s / 1024).toFixed(0)} KB`); };
 
 for (const [name, o] of Object.entries(SOUNDS)) {
+    if (o.original) continue;
     const file = find(src, name);
     if (!file) { console.warn(`MISSING ${name}`); missing++; continue; }
     const a = level(o.loop ? makeLoop(decode(file), o.loop) : trim(decode(file), o.max, o.start));

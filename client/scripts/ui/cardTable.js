@@ -4,6 +4,7 @@
 
 import { LEVELS } from '/shared/constant.js';
 import { flow, EASE, interrupt, reducedMotion } from './motion.js';
+import { play } from '../audio/audio.js';
 
 const SLOTS = ['a', 'b', 'c', 'd'];
 const Z = { a: 40, b: 30, c: 20, d: 10, flying: 50 };
@@ -15,6 +16,7 @@ const DECK_POS = [
     { x: 7, y: -6, r: 4, o: 0 }
 ];
 const D = { lift: 280, settle: 300, travel: 420, flip: 360, shift: 420 };
+const FLIP_SOUND_LEAD = 80;     // ms: the snap comes a moment into the recording, and should land on the turn
 
 export function levelColor(level) {
     const L = LEVELS.find(l => l.n === level) || LEVELS[0];
@@ -226,7 +228,17 @@ export class CardTable {
             if (this.cards.a === item) { el.classList.remove('lifted'); el.style.zIndex = String(Z.a); }
         });
         this.removeCovered();
+        this.flipSound(el, inner, reducedMotion() ? 0 : total - D.flip - FLIP_SOUND_LEAD);
         return true;
+    }
+
+    /** The snap of a pulled card turning over, `ms` after its animation really started (a slow phone starts it late). */
+    flipSound(el, inner, ms) {
+        const anim = inner.getAnimations()[0];
+        if (!anim) return;
+        anim.ready.then(() => setTimeout(() => {
+            if (el.isConnected) play('main-card-flip');         // not if the table was redrawn meanwhile
+        }, ms)).catch(() => { /* cancelled: the card never turned */ });
     }
 
     /** Puts a card in slot a without the deck animation (question card for the other player). */

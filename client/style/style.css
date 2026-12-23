@@ -109,14 +109,14 @@ button:disabled { cursor: default; }
 }
 .pill:hover:not(:disabled), .pill[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
 .pill:disabled { opacity: .35; }
-/* mute button: only during a duel, in the place of Packs. Filled = muted */
+/* mute button in the header: only during a duel, in the place of Packs. Filled = muted */
 #sound-button { display: none; align-items: center; justify-content: center; width: 58px; padding: 0; }
 #sound-button, #sound-button:hover:not(:disabled) { background: transparent; color: var(--ink); }
 #sound-button[aria-pressed="true"], #sound-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ink); color: var(--bg); }
-#sound-button .off, #sound-button[aria-pressed="true"] .on { display: none; }
-#sound-button[aria-pressed="true"] .off { display: inline; }
+.sound-btn .off, .sound-btn[aria-pressed="true"] .on { display: none; }
+.sound-btn[aria-pressed="true"] .off { display: inline; }
 body.in-duel #sound-button { display: inline-flex; }
-body.in-duel #packs-button { display: none; }
+body.in-duel #packs-button, body.in-duel #table-sound-button { display: none; }
 .pill.small { height: 26px; padding: 0 10px; font-size: 12px; border-width: 1.5px; }
 /* narrow phones (Galaxy S25 is 360 CSS px wide): the header must fit in one row */
 @media (max-width: 400px) {
@@ -308,8 +308,10 @@ body.in-duel #packs-button { display: none; }
     transition: background 180ms var(--ease-out-expo), color 180ms var(--ease-out-expo);
 }
 .options-btn svg { width: 22px; height: 22px; }
-.options-btn[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
+.options-btn[aria-expanded="true"], .options-btn[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 .options-btn:disabled { opacity: .35; }
+/* mute button on the table: the mirror image, bottom right */
+#table-sound-button { left: auto; right: 12px; }
 .options-level {
     position: absolute;
     right: -6px;
