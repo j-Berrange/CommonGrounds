@@ -30,7 +30,8 @@ const consts = Object.freeze({
     duelResultHoldMs: 2200,
     duelTickMs: 1000 / 60,
     duelMaxOvertimeMs: 60000,
-    duelRecentGames: 3,
+    duelRecentGames: 3,            // the last few games of a room are never picked again right away
+    duelReplayWeight: 0.2,         // each earlier play in the room makes a game this much as likely (1 = no effect)
     duelInputsPerSecond: 300,
     interpolationDelayMs: 100,
 
