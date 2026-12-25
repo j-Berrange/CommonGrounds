@@ -117,6 +117,10 @@ Whitespace is collapsed and trimmed, text is cut at 500 characters, and empty ca
 
 Extra files for duel games (sounds, images, levels) go here, one folder per game id: `shared/minigameFiles/<id>/`. No game uses this at the moment, so the folder does not exist yet.
 
+### Quiz questions
+
+The questions of the Billionaire Quiz duel are in `shared/games/quiz/questions.js`, one line each: `['Question?', 'Right answer', 'Wrong', 'Wrong', 'Wrong']`. The right answer always comes first in the file; the game shuffles the answers. A question can be up to 110 characters and an answer up to 30. The server checks the list when it starts: if a line is wrong, it logs which one and leaves the quiz out of the duels. Restart the server after a change (`npm run dev` does that by itself).
+
 ### Sounds and music
 
 Sound effects and music play on the main screen and in duels. Everything is mixed low, because players are usually on a video call, and the music is far below speech.
