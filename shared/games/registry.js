@@ -17,6 +17,7 @@ import { ClosestToTheDot } from './ClosestToTheDot.js';
 import { TowerStack } from './TowerStack.js';
 import { DotsAndBoxes } from './DotsAndBoxes.js';
 import { PenaltyShootout } from './PenaltyShootout.js';
+import { BillionaireQuiz } from './BillionaireQuiz.js';
 
 export const MINIGAMES = [
     QuickDraw,
@@ -33,5 +34,6 @@ export const MINIGAMES = [
     ClosestToTheDot,
     TowerStack,
     DotsAndBoxes,
-    PenaltyShootout
+    PenaltyShootout,
+    BillionaireQuiz
 ];
