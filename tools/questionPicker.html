@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<!--
+  Question picker: go through new Level 2 (Connection) questions and say yes or no to each.
+  Open this file by double-click; it needs no server. It changes nothing in the game by itself:
+  the picks are copied as text and then added to shared/packs.json as a new pack.
+  Answers are kept in this browser's localStorage, by question number, so do not reorder QUESTIONS.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Question picker · Common Grounds</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --ink: #141414; --muted: #6b675f; --line: #ddd6c8;
+    --card: #fffdf8; --panel: #efebe2; --l2: #1f8a7d; --no: #b3402e;
+    --out: cubic-bezier(.16, 1, .3, 1);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--ink);
+    font: 16px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center; overflow-x: hidden;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--l2); outline-offset: 3px; }
+  header, main { width: min(100%, 560px); padding: 0 16px; }
+  header { padding-top: 18px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .brand { font-weight: 900; font-size: 1.25rem; letter-spacing: -.02em; }
+  .brand em { font-style: normal; color: var(--l2); }
+  .pill { background: none; border: 1.5px solid var(--ink); border-radius: 999px; padding: 7px 14px; font-weight: 700; font-size: .9rem; }
+  .pill:hover { background: var(--ink); color: var(--bg); }
+  .bar { height: 6px; background: var(--line); border-radius: 6px; margin: 16px 0 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--l2); transition: width .25s var(--out); }
+  .count { display: flex; justify-content: space-between; color: var(--muted); font-size: .9rem; font-weight: 700; }
+  main { flex: 1; padding-bottom: 28px; }
+
+  .card {
+    margin: 22px auto; width: min(100%, 340px, 38vh); min-width: 260px; aspect-ratio: 5 / 7; background: var(--card);
+    border-radius: 24px; border-top: 12px solid var(--l2); padding: 18px 22px; box-shadow: 0 14px 32px rgba(20, 20, 20, .14);
+    display: flex; flex-direction: column;
+  }
+  .card.wild { box-shadow: 0 14px 32px rgba(20, 20, 20, .14), inset 0 0 0 3px var(--l2); }
+  .label { font-size: .75rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--l2); min-height: 1.2em; }
+  .text { flex: 1; display: flex; align-items: center; margin: 0; font-weight: 800; font-size: 1.35rem; line-height: 1.2; letter-spacing: -.015em; }
+  .text.long { font-size: 1.12rem; }
+
+  .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 400px; margin: 0 auto; }
+  .choices button { border: 0; border-radius: 12px; padding: 15px; font-weight: 800; font-size: 1.05rem; color: #fff; }
+  #no { background: var(--no); }
+  #yes { background: var(--l2); }
+  .hint { text-align: center; color: var(--muted); font-size: .9rem; margin: 16px 0 0; }
+  .link { background: none; border: 0; padding: 4px; font-weight: 700; text-decoration: underline; }
+  .link:disabled { opacity: .4; cursor: default; }
+
+  h1 { font-size: 1.5rem; letter-spacing: -.02em; margin: 24px 0 4px; }
+  .muted { color: var(--muted); margin: 0 0 16px; }
+  .field { display: block; font-weight: 700; margin-bottom: 12px; }
+  .field input, textarea { display: block; width: 100%; margin-top: 6px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
+  .solid { width: 100%; border: 0; border-radius: 12px; padding: 13px; background: var(--ink); color: var(--bg); font-weight: 800; }
+  #copied { min-height: 1.4em; margin: 8px 0; font-weight: 700; color: var(--l2); }
+  ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  li label { display: flex; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  li input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--l2); }
+  li .n { color: var(--muted); min-width: 1.9em; flex: none; }
+  .foot { text-align: center; margin-top: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="brand">Question <em>Picker</em></div>
+    <button class="pill" id="toggle" type="button"></button>
+  </div>
+  <div class="bar"><i id="fill"></i></div>
+  <div class="count"><span id="progress"></span><span id="picked"></span></div>
+</header>
+
+<main>
+  <section id="deck">
+    <div class="card" id="card">
+      <div class="label" id="label"></div>
+      <p class="text" id="text" aria-live="polite"></p>
+    </div>
+    <div class="choices">
+      <button id="no" type="button">← No</button>
+      <button id="yes" type="button">Yes →</button>
+    </div>
+    <p class="hint">Use the ← and → arrow keys. <button class="link" id="undo" type="button">Undo (↓)</button></p>
+  </section>
+
+  <section id="review" hidden>
+    <h1>Your picks</h1>
+    <p class="muted">Tick or untick anything to change your mind, then copy the picks and paste them to Claude.</p>
+    <label class="field">Name of the new pack
+      <input id="name" maxlength="60" placeholder="For example: Late Night Talks" autocomplete="off">
+    </label>
+    <button class="solid" id="copy" type="button">Copy my picks</button>
+    <p id="copied" role="status"></p>
+    <textarea id="out" rows="4" readonly aria-label="Your picks as text"></textarea>
+    <h1>All questions</h1>
+    <ul id="list"></ul>
+    <p class="foot"><button class="link" id="restart" type="button">Clear every answer and start over</button></p>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // A question starting with "Wild Card " is an action card, as in shared/packs.json.
+  var QUESTIONS = [
+    // first impressions and crushing
+    "What did you tell your friends about me after we first met? Exact words.",
+    "What is my name saved as in your phone, and has it ever been something else?",
+    "How far back did you scroll on my profile before we started talking?",
+    "When did you first catch yourself thinking about me at a weird time?",
+    "Which of my photos have you looked at more than once?",
+    "What did you assume about me that turned out to be completely wrong?",
+    "What almost put you off me at the start?",
+    "Have you ever dressed up because you knew I would be there?",
+    "Have you ever typed a message to me, panicked and deleted it? What did it say?",
+    "What is the longest you have waited to reply to me on purpose?",
+    "Have you ever shown my messages to a friend to ask what I meant?",
+    "What have you pretended to be interested in because I liked it?",
+    "What nickname do your friends use for me when I am not around?",
+    "Which of your friends would like me the least, and why?",
+    "What would your mom say about me after five minutes?",
+    // flirting
+    "What is the worst pickup line that would still work on you?",
+    "What is your signature flirting move, and have you used it on me?",
+    "When did you flirt with me and I completely missed it?",
+    "What can I wear that makes it hard for you to concentrate?",
+    "What is a completely innocent thing that you find weirdly attractive?",
+    "Which one of my habits is annoying, but kind of cute?",
+    "What could I say right now that would make you blush?",
+    "Voice, hands, eyes or smile: which of mine gets you first?",
+    "What smell on a person makes you lose focus?",
+    "Do you like to chase or be chased? Which one are you doing now?",
+    "How do you act when you are jealous but trying to look relaxed?",
+    "Have I ever made you a little jealous? What did I do?",
+    "What is the smoothest thing you have ever said, and did it work?",
+    "What is the least smooth thing you have ever done in front of me?",
+    "What text from me would make you drop everything and come over?",
+    // kissing and tension
+    "When did you first think about kissing me?",
+    "Was there a moment when we should have kissed but didn't?",
+    "What is the best place for a kiss that isn't the lips?",
+    "Rate your own kissing from 1 to 10. Would your exes agree?",
+    "What is the funniest thing that ever went wrong during a kiss?",
+    "Big spoon, little spoon, or \"please stay on your side\"?",
+    "What song would you put on if you wanted to set the mood?",
+    "What is something you find hot that you would never admit to your friends?",
+    "What is the riskiest place you have ever made out with someone?",
+    "What is your biggest turn-off that sounds completely unreasonable?",
+    "What turns you on that has nothing to do with looks?",
+    "Lights on, lights off, or \"depends on the day\"?",
+    "Have you ever had a dream about me? How much of it can you tell me?",
+    "What is a move that always works on you, even when you see it coming?",
+    "What have you been curious to try but too shy to bring up?",
+    // out of line
+    "What is the most unhinged thing you have done to get someone's attention?",
+    "What is the pettiest reason you ever stopped liking someone?",
+    "Who is the most inappropriate person you ever had a crush on?",
+    "What is the worst lie you ever told to get out of a date?",
+    "Have you ever stalked an ex's new partner online? How deep did you go?",
+    "What would I find in your search history that you would have to explain?",
+    "What is the most embarrassing thing you have done while drunk?",
+    "Which ex would warn me about you, and what would they say?",
+    "What is the most toxic thing you do when you like someone?",
+    "What is a red flag you know you have, and still think is funny?",
+    "Which red flag of mine have you decided to ignore?",
+    "What is the longest you have gone without washing your sheets? Be honest.",
+    "Have you ever sent a risky text to the wrong person? What happened?",
+    "What is the worst gift you ever pretended to like?",
+    "What would get you kicked out of my family's dinner table?",
+    "What opinion of yours would start a fight between us?",
+    "What have you done for attention that you will deny tomorrow?",
+    // getting to know each other
+    "What makes you lose interest in someone overnight?",
+    "What do you need before you let your guard down?",
+    "What is your go-to excuse when you start liking someone too much?",
+    "What did your last situationship teach you that you are using on me now?",
+    "What is something soft about you that you hide behind jokes?",
+    "How do you act when you are starting to catch feelings?",
+    "What do you overthink after we hang out?",
+    "What is a small thing I did that you still think about?",
+    "What do you want to know about me but thought was too much to ask?",
+    "What do you do when you miss someone but refuse to say it?",
+    "What makes you feel wanted, without anyone saying a word?",
+    "What is the nicest thing you have thought about me but never told me?",
+    "What side of you have I not met yet?",
+    "What would make you nervous about introducing me to your friends?",
+    // you and me, hypothetically
+    "We are stuck in a hotel with one bed. What is your plan?",
+    "If I had to plan our next date with only ten dollars, what would impress you?",
+    "If we robbed a bank together, which one of us would get us caught?",
+    "What would our reality show be called, and who would be the villain?",
+    "If I got sick, would you show up with soup or send a thumbs up?",
+    "If we took a road trip, what would we be fighting about after two hours?",
+    "You get to control my phone for one minute. What do you open first?",
+    "If you could make one rule that I had to follow for a day, what would it be?",
+    "We wake up married in Las Vegas. What is your first sentence?",
+    "If your friends had to bet on how this ends, what would they put their money on?",
+    // wild cards
+    "Wild Card Say the first three words that come to mind when you look at me. No thinking.",
+    "Wild Card Use your worst pickup line on each other. The first one to laugh loses. (Both players)",
+    "Wild Card Look at each other for thirty seconds without talking. Whoever smiles first owes the other a compliment.",
+    "Wild Card Find the first message we ever sent each other. Read it out loud in a dramatic voice.",
+    "Wild Card On the count of three, say who made the first move. (Both players)",
+    "Wild Card Do your best impression of me when I am flirting.",
+    "Wild Card Give me a compliment that would be inappropriate at work.",
+    "Wild Card Tell two truths and one lie about your dating history. Guess each other's lie. (Both players)",
+    "Wild Card Let me pick any photo of you. You must tell the full story behind it.",
+    "Wild Card Whisper something you would not say at full volume.",
+    "Wild Card Write down who fell harder. Show your answers at the same time. (Both players)",
+    "Wild Card Describe our situation as a movie title. On the count of three, say it out loud! (Both players)",
+    "Wild Card Ask me one question you know is out of line. I get one chance to skip it.",
+    "Wild Card Plan our next date in thirty seconds. The other player may veto one thing."
+  ];
+
+  var KEY = 'cg.questionPicker.v2';
+  var $ = function (id) { return document.getElementById(id); };
+
+  // answers[i]: true = yes, false = no, null = not answered
+  var answers = QUESTIONS.map(function () { return null; });
+  var order = [];            // answered question numbers, latest last, for undo
+  var reviewing = false;
+
+  function load() {
+    try {
+      var s = JSON.parse(localStorage.getItem(KEY));
+      if (!s) return;
+      QUESTIONS.forEach(function (q, i) { if (typeof s.answers[i] === 'boolean') answers[i] = s.answers[i]; });
+      order = s.order.filter(function (i) { return typeof answers[i] === 'boolean'; });
+      $('name').value = s.name || '';
+    } catch (e) { /* storage blocked or empty: start fresh */ }
+  }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify({ answers: answers, order: order, name: $('name').value })); } catch (e) { /* keep going in memory */ }
+  }
+
+  function isWild(q) { return q.indexOf('Wild Card ') === 0; }
+  function plain(q) { return isWild(q) ? q.slice(10) : q; }
+  function current() { return answers.indexOf(null); }
+
+  function render() {
+    var i = current();
+    if (i < 0) reviewing = true;
+    var done = answers.filter(function (a) { return a !== null; }).length;
+    var yes = answers.filter(function (a) { return a === true; }).length;
+    $('fill').style.width = (100 * done / QUESTIONS.length) + '%';
+    $('progress').textContent = done + ' of ' + QUESTIONS.length + ' answered';
+    $('picked').textContent = yes + ' picked';
+    $('deck').hidden = reviewing;
+    $('review').hidden = !reviewing;
+    $('toggle').hidden = i < 0;
+    $('toggle').textContent = reviewing ? 'Back to the cards' : 'See my picks';
+    $('undo').disabled = !order.length;
+    if (reviewing) { renderOut(); return; }
+    var q = QUESTIONS[i];
+    $('card').className = isWild(q) ? 'card wild' : 'card';
+    $('label').textContent = isWild(q) ? '★ Wild card' : 'Level 2';
+    $('text').textContent = plain(q);
+    $('text').className = q.length > 90 ? 'text long' : 'text';
+  }
+
+  function renderList() {
+    $('list').replaceChildren.apply($('list'), QUESTIONS.map(function (q, i) {
+      var li = document.createElement('li');
+      var label = document.createElement('label');
+      var box = document.createElement('input');
+      var n = document.createElement('span');
+      var t = document.createElement('span');
+      box.type = 'checkbox';
+      box.checked = answers[i] === true;
+      box.addEventListener('change', function () {
+        if (answers[i] === null) order.push(i);
+        answers[i] = box.checked;
+        save(); render();
+      });
+      n.className = 'n'; n.textContent = i + 1;
+      t.textContent = (isWild(q) ? '★ ' : '') + plain(q);
+      label.append(box, n, t);
+      li.append(label);
+      return li;
+    }));
+  }
+
+  function renderOut() {
+    var nums = [];
+    answers.forEach(function (a, i) { if (a === true) nums.push(i + 1); });
+    $('out').value = 'Pack name: ' + ($('name').value.trim() || '(you choose)') +
+      '\nPicked from tools/questionPicker.html, list 2 (' + nums.length + '): ' + (nums.join(', ') || 'none');
+    $('copy').disabled = !nums.length;
+    $('copied').textContent = '';
+  }
+
+  function answer(value) {
+    var i = current();
+    if (reviewing || i < 0) return;
+    answers[i] = value;
+    order.push(i);
+    save();
+    // the old card flies off as a copy, so fast key presses never have to wait
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      var r = $('card').getBoundingClientRect();
+      var ghost = $('card').cloneNode(true);
+      ghost.removeAttribute('id');
+      ghost.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); el.removeAttribute('aria-live'); });
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.style.cssText = 'position:fixed;margin:0;pointer-events:none;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px';
+      document.body.append(ghost);
+      ghost.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateX(' + (value ? 320 : -320) + 'px) rotate(' + (value ? 14 : -14) + 'deg)', opacity: 0 }],
+        { duration: 320, easing: 'cubic-bezier(.16, 1, .3, 1)' }).onfinish = function () { ghost.remove(); };
+    }
+    render();
+    if (reviewing) openReview();
+  }
+
+  function undo() {
+    if (reviewing || !order.length) return;
+    answers[order.pop()] = null;
+    save(); render();
+  }
+
+  function openReview() { reviewing = true; renderList(); render(); scrollTo(0, 0); }
+
+  $('yes').addEventListener('click', function () { answer(true); });
+  $('no').addEventListener('click', function () { answer(false); });
+  $('undo').addEventListener('click', undo);
+  $('toggle').addEventListener('click', function () {
+    if (reviewing) { reviewing = false; render(); } else openReview();
+  });
+  $('name').addEventListener('input', function () { save(); renderOut(); });
+  $('copy').addEventListener('click', function () {
+    var ok = function () { $('copied').textContent = 'Copied. Paste it to Claude.'; };
+    var manual = function () {
+      $('out').focus(); $('out').select();
+      if (document.execCommand('copy')) ok();
+      else $('copied').textContent = 'Press Ctrl+C to copy the selected text.';
+    };
+    if (navigator.clipboard) navigator.clipboard.writeText($('out').value).then(ok, manual); else manual();
+  });
+  $('restart').addEventListener('click', function () {
+    if (!confirm('Clear all your answers and start over?')) return;
+    answers = QUESTIONS.map(function () { return null; });
+    order = []; reviewing = false;
+    save(); render(); scrollTo(0, 0);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (reviewing || e.ctrlKey || e.metaKey || e.altKey) return;
+    var act = { ArrowRight: function () { answer(true); }, ArrowLeft: function () { answer(false); }, ArrowDown: undo }[e.key];
+    if (!act) return;
+    e.preventDefault();
+    if (!e.repeat) act();   // holding a key down must not answer several cards
+  });
+
+  load();
+  if (current() < 0) openReview(); else render();
+})();
+</script>
+</body>
+</html>
