@@ -1,5 +1,5 @@
 // Tug of war (event game). Both players tap as fast as they can. The server counts the taps
-// (at most 15 per second per player) and moves the rope toward the faster tapper. The player
+// (at most 30 per second per player) and moves the rope toward the faster tapper. The player
 // who pulls the flag over their line wins. After 20 s the side the rope is on wins; exactly
 // centred gives 5 s overtime, then a coin flip from the seeded rng.
 
@@ -7,7 +7,7 @@ import { Minigame } from './Minigame.js';
 import { text, roundRect, circle } from './util/draw.js';
 
 const LINE = 40;                // net counted taps that pull the flag over a line
-const MAX_TAPS_PER_SEC = 15;    // counted taps per player in any sliding 1 s window
+const MAX_TAPS_PER_SEC = 30;    // counted taps per player in any sliding 1 s window
 const WINDOW_MS = 1000;
 const OVERTIME_MS = 5000;
 
