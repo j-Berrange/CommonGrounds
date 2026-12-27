@@ -6,6 +6,7 @@ import { messageType } from '/shared/networkMessages.js';
 import { flow, EASE, wait, reducedMotion } from '../ui/motion.js';
 import { Controls, isTouchDevice } from './controls.js';
 import { NetSync } from './netSync.js';
+import { MoveThrottle } from './moveThrottle.js';
 import { DUEL_SOUNDS } from '../audio/sounds.js';
 import { primeAudio, preload, play, GameSound, startDuelMusic, startMenuMusic, stopMusic, audioLog, audioState } from '../audio/audio.js';
 
@@ -42,6 +43,7 @@ export class DuelScreen {
         this.conn = conn;
         this.active = false;
         this.game = null;
+        this.moves = new MoveThrottle((v) => this.sendMove(v), consts.duelMoveEveryMs);
         this.audio = { log: audioLog, state: audioState };     // for debugging and tests
     }
 
@@ -187,7 +189,7 @@ export class DuelScreen {
             if (this.predict) this.conn.keepSyncing(true);
             this.controls = new Controls({
                 meta: G.meta, custom: G.customControls, canvas: this.canvas, surface: this.arena, strip: this.strip,
-                flipped: this.flipped, now: () => this.conn.serverNow(), emit: (input) => this.input(input)
+                flipped: this.flipped, now: () => this.conn.serverNow(), emit: (input, move) => this.input(input, move)
             });
             this.fit();
         } catch (err) {
@@ -332,23 +334,49 @@ export class DuelScreen {
         }
     }
 
-    input(input) {
-        if (!this.game || this.ended || this.paused || !this.startAt || this.conn.serverNow() < this.startAt) return;
+    playing() {
+        return !!this.game && !this.ended && !this.paused && !!this.startAt && this.conn.serverNow() >= this.startAt;
+    }
+
+    /** move: one of many positions of something that keeps moving, see Controls.send(). */
+    input(input, move = false) {
+        if (!this.playing()) return;
+        if (!move) this.moves.flush();                  // a press or release never overtakes the last move
+        if (this.predict) {
+            // both simulations must get exactly the same inputs, so a skipped move is not applied here either
+            if (move) this.moves.push(input.id, input); else this.predictInput(input);
+            return;
+        }
+        // the own screen follows every frame; only the messages are limited
+        const sent = this.applyInput(input);
+        if (this.G.meta.kind === 'solo') return;
+        if (move) this.moves.push(input.id, sent); else this.conn.send(messageType.duelInput, { input: sent });
+    }
+
+    /** A move whose turn it is. */
+    sendMove(input) {
+        if (!this.playing()) return;
+        if (this.predict) this.predictInput(input); else this.conn.send(messageType.duelInput, { input });
+    }
+
+    /** Applies an input to the own game. Returns what goes to the server. */
+    applyInput(input) {
         let sent = input;
         try {
             sent = this.game.prepareInput(input) || input;
             this.game.onInput(this.data.playerIndex, sent);
         } catch (e) { console.error('onInput failed', e); }
-        if (this.predict) {
-            // kept until the server says it applied it, so a correction can replay it
-            const seq = ++this.seq;
-            this.inputLog.push({ seq, at: this.simTime, input: sent });
-            if (this.inputLog.length > 600) this.inputLog.shift();
-            // at = the sim time it was applied here; the server applies it at the same game time
-            this.conn.send(messageType.duelInput, { input: sent, seq, at: Math.round(this.simTime * 10) / 10 });
-            return;
-        }
-        if (this.G.meta.kind !== 'solo') this.conn.send(messageType.duelInput, { input: sent });
+        return sent;
+    }
+
+    predictInput(input) {
+        const sent = this.applyInput(input);
+        // kept until the server says it applied it, so a correction can replay it
+        const seq = ++this.seq;
+        this.inputLog.push({ seq, at: this.simTime, input: sent });
+        if (this.inputLog.length > 600) this.inputLog.shift();
+        // at = the sim time it was applied here; the server applies it at the same game time
+        this.conn.send(messageType.duelInput, { input: sent, seq, at: Math.round(this.simTime * 10) / 10 });
     }
 
     // ------------------------------------------------------------------ prediction (meta.predict)
@@ -584,6 +612,7 @@ export class DuelScreen {
             if (!this.paused) {
                 this.paused = true;
                 this.pausedElapsed = this.elapsed();
+                this.moves.clear();
                 if (this.controls) this.controls.setEnabled(false);
                 try { this.game && this.game.onPause(); } catch (e) { /* ignore */ }
                 if (this.snd) this.snd.setMuted(true);
@@ -630,6 +659,7 @@ export class DuelScreen {
     /** Shows "[Name] wins!" for 2.2 s. Resolves when the screen should flow back to the table. */
     async showResult({ winnerName, winnerIndex, reason, loserName }) {
         this.ended = true;
+        this.moves.clear();
         stopMusic();
         if (this.snd) this.snd.setMuted(true);
         play(winnerIndex === this.data.playerIndex ? 'duel-win' : 'duel-lose', { delay: 0.15 });
@@ -673,6 +703,7 @@ export class DuelScreen {
     destroyGame() {
         if (this.snd) { this.snd.setMuted(true); this.snd = null; }
         cancelAnimationFrame(this.raf);
+        this.moves.clear();
         this.conn.keepSyncing(false);
         this.raf = 0;
         if (this.controls) { this.controls.destroy(); this.controls = null; }

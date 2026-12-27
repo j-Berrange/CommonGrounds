@@ -17,7 +17,8 @@ const consts = Object.freeze({
 
     // networking (8.1, 8.2)
     maxPayloadBytes: 16 * 1024,
-    maxMessagesPerSecond: 120,
+    maxMessagesPerSecond: 120,     // on average; a client that keeps sending more is dropped
+    maxMessageBurst: 480,          // at once: after a network stall, seconds of messages arrive together
     heartbeatMs: 25000,
     resumeGraceMs: 120000,
     duelGraceMs: 15000,
@@ -33,6 +34,7 @@ const consts = Object.freeze({
     duelRecentGames: 3,            // the last few games of a room are never picked again right away
     duelReplayWeight: 0.2,         // each earlier play in the room makes a game this much as likely (1 = no effect)
     duelInputsPerSecond: 300,
+    duelMoveEveryMs: 25,           // client: a moving finger or stick sends its position this often, on any screen
     interpolationDelayMs: 100,
 
     playerColors: ['#3267e2', '#f25c5c']

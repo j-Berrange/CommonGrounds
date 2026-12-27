@@ -85,13 +85,20 @@ wss.on('connection', (socket) => {
     let socketPlayer = null;
     socket.missedPongs = 0;
     socket.on('pong', () => { socket.missedPongs = 0; });
-    const rate = { windowStart: Date.now(), count: 0 };
+    const rate = { left: consts.maxMessageBurst, at: Date.now(), dropped: false };
 
     socket.on('message', (raw) => {
-        // drop clients that flood
+        if (rate.dropped) return;           // what was still in the buffer
+        // drop clients that flood: the allowance refills all the time, up to one burst
         const now = Date.now();
-        if (now - rate.windowStart >= 1000) { rate.windowStart = now; rate.count = 0; }
-        if (++rate.count > consts.maxMessagesPerSecond) { socket.terminate(); return; }
+        rate.left = Math.min(consts.maxMessageBurst, rate.left + Math.max(0, now - rate.at) / 1000 * consts.maxMessagesPerSecond);
+        rate.at = now;
+        if (--rate.left < 0) {
+            console.warn(`[net] dropped ${socketPlayer ? socketPlayer.name : 'a client'}: more than ${consts.maxMessagesPerSecond} messages a second`);
+            rate.dropped = true;
+            socket.terminate();
+            return;
+        }
 
         let msg;
         try {

@@ -22,7 +22,7 @@ export class Controls {
      * @param {HTMLElement} o.surface  element that receives arena touches (the arena box)
      * @param {HTMLElement} o.strip    controls strip under the arena
      * @param {boolean} o.flipped      player 1 in a twoEnded game
-     * @param {(input:object)=>void} o.emit
+     * @param {(input:object, move:boolean)=>void} o.emit   move: see send()
      * @param {()=>number} o.now        server time
      */
     constructor({ meta, custom, canvas, surface, strip, flipped, emit, now }) {
@@ -44,7 +44,7 @@ export class Controls {
         const api = {
             canvas, surface, strip, isTouch: this.isTouch, flipped,
             toArena: (x, y) => this.toArena(x, y),
-            send: (input) => this.send(input),
+            send: (input, move) => this.send(input, move),
             now,
             listen: (el, type, fn, opts) => this.listen(el, type, fn, opts)
         };
@@ -72,8 +72,11 @@ export class Controls {
     }
 
     listen(el, type, fn, opts) {
-        el.addEventListener(type, fn, opts);
-        this.cleanups.push(() => el.removeEventListener(type, fn, opts));
+        // The Start button lies on top of the arena. A press on it is not a press on the arena: if a control
+        // captured that pointer, the browser would send the mouse click to the arena instead of the button.
+        const own = el === this.surface && type === 'pointerdown' ? (e) => { if (!e.target.closest('button')) fn(e); } : fn;
+        el.addEventListener(type, own, opts);
+        this.cleanups.push(() => el.removeEventListener(type, own, opts));
     }
 
     setEnabled(on) {
@@ -81,9 +84,13 @@ export class Controls {
         if (!on) this.releaseAll();
     }
 
-    send(input) {
+    /**
+     * move: true for a position that keeps changing while a finger, mouse or stick moves. The duel screen
+     * sends those at a limited rate and may skip some. Never for a press or a release.
+     */
+    send(input, move = false) {
         if (!this.enabled) return;
-        this.emit(input);
+        this.emit(input, move);
     }
 
     /** client px -> canonical arena coordinates */
@@ -120,7 +127,7 @@ export class Controls {
     buildPointer(c) {
         let activeId = null;
         let queued = null, raf = 0;
-        const flush = () => { raf = 0; if (queued) { this.send(queued); queued = null; } };
+        const flush = () => { raf = 0; if (queued) { this.send(queued, true); queued = null; } };
         const queue = (input) => { queued = input; if (!raf) raf = requestAnimationFrame(flush); };
         this.listen(this.surface, 'pointerdown', (e) => {
             if (activeId !== null && e.pointerType !== 'mouse') return;
@@ -149,7 +156,7 @@ export class Controls {
 
     buildDrag(c) {
         let activeId = null, raf = 0, queued = null;
-        const flush = () => { raf = 0; if (queued) { this.send(queued); queued = null; } };
+        const flush = () => { raf = 0; if (queued) { this.send(queued, true); queued = null; } };
         this.listen(this.surface, 'pointerdown', (e) => {
             if (activeId !== null) return;
             if (e.button !== undefined && e.button !== 0) return;
@@ -167,7 +174,7 @@ export class Controls {
         const end = (e) => {
             if (e.pointerId !== activeId) return;
             activeId = null;
-            if (queued) { this.send(queued); queued = null; }
+            if (queued) { this.send(queued, true); queued = null; }
             const p = this.toArena(e.clientX, e.clientY);
             this.send({ id: c.id, phase: 'end', x: p.x, y: p.y });
         };
@@ -271,13 +278,13 @@ export class Controls {
         const keyMode = c.keys || (side === 'left' ? 'both' : 'none');
         const map = keyMode === 'wasd' ? WASD : keyMode === 'arrows' ? ARROWS : keyMode === 'both' ? { ...WASD, ...ARROWS } : {};
         let last = { x: 0, y: 0 };
-        const out = (x, y) => {
+        const out = (x, y, move = false) => {
             const q = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 20) / 20;
             let [fx, fy] = this.flipVec(q(x), q(y));
             fx = fx || 0; fy = fy || 0;   // no -0
             if (fx === last.x && fy === last.y) return;
             last = { x: fx, y: fy };
-            this.send({ id: c.id, x: fx, y: fy });
+            this.send({ id: c.id, x: fx, y: fy }, move);
         };
 
         if (this.isTouch) {
@@ -289,21 +296,21 @@ export class Controls {
             if (c.label) { const l = document.createElement('span'); l.className = 'ctl-stick-label'; l.textContent = c.label; stick.appendChild(l); }
             (side === 'right' ? this.right : this.left).appendChild(stick);
             let active = null;
-            const move = (e) => {
+            const move = (e, moving) => {
                 const r = stick.getBoundingClientRect();
                 const R = r.width / 2;
                 let dx = (e.clientX - (r.left + R)) / R, dy = (e.clientY - (r.top + R)) / R;
                 const len = Math.hypot(dx, dy);
                 if (len > 1) { dx /= len; dy /= len; }
                 knob.style.transform = `translate(${dx * R * 0.6}px, ${dy * R * 0.6}px)`;
-                out(dx, dy);
+                out(dx, dy, moving);
             };
             this.listen(stick, 'pointerdown', (e) => {
                 active = e.pointerId;
                 try { stick.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-                move(e);
+                move(e, false);
             });
-            this.listen(stick, 'pointermove', (e) => { if (e.pointerId === active) move(e); });
+            this.listen(stick, 'pointermove', (e) => { if (e.pointerId === active) move(e, true); });
             const end = (e) => {
                 if (e.pointerId !== active) return;
                 active = null;
