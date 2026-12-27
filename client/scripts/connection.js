@@ -18,7 +18,8 @@ export class Connection {
         this.retryTimer = null;
         this.offset = 0;               // serverTime - Date.now()
         this.rtt = 80;                 // round trip in ms (median of recent pings)
-        this.pendingHello = null;
+        this.pendingHello = null;      // { resolve, reject, timer } until the welcome arrives
+        this.reconnecting = false;     // a reconnect attempt is running
         this.statusFn = () => { };
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible' && this.wanted && !this.isOpen()) this.reconnectNow();
@@ -62,16 +63,56 @@ export class Connection {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             let socket;
             try { socket = new WebSocket(`${proto}//${location.host}`); } catch (e) { reject(e); return; }
+            const before = this.socket;
             this.socket = socket;
-            socket.addEventListener('open', () => resolve(socket), { once: true });
-            socket.addEventListener('error', () => reject(new Error('Cannot reach the server.')), { once: true });
+            if (before) try { before.close(); } catch (e) { /* ignore */ }      // an attempt that was still connecting
+            const timer = setTimeout(() => { reject(new Error('Cannot reach the server.')); this.drop(socket); }, consts.connectTimeoutMs);
+            socket.addEventListener('open', () => { clearTimeout(timer); resolve(socket); }, { once: true });
+            socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Cannot reach the server.')); }, { once: true });
             socket.addEventListener('message', (ev) => (LAG_MS ? setTimeout(() => this.dispatch(ev.data), LAG_MS) : this.dispatch(ev.data)));
-            socket.addEventListener('close', () => {
+            socket.addEventListener('close', (ev) => {
+                clearTimeout(timer);
                 if (this.socket !== socket) return;
                 this.socket = null;
+                this.failHello(new Error('The connection was lost. Try again.'));
+                if (ev.code === consts.closeReplaced) { this.wanted = false; this.statusFn('replaced'); return; }
                 if (this.wanted) this.scheduleReconnect();
             });
         });
+    }
+
+    /** An open socket. Rejects when another attempt took over while this one was connecting. */
+    async ensureOpen() {
+        if (this.isOpen()) return;
+        const socket = await this.open();
+        if (this.socket !== socket) throw new Error('Replaced by a newer attempt.');
+    }
+
+    /** Gives up on a socket that does not answer. */
+    drop(socket) {
+        if (this.socket === socket) this.socket = null;
+        try { socket.close(); } catch (e) { /* ignore */ }
+        if (this.wanted) this.scheduleReconnect();
+    }
+
+    /** Sends hello or resume. Resolves with the welcome data; rejects when it does not come. */
+    greet(type, data) {
+        this.failHello(new Error('Replaced by a newer attempt.'));
+        const socket = this.socket;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.failHello(new Error('The server did not answer. Check your connection and try again.'));
+                this.drop(socket);
+            }, consts.connectTimeoutMs);
+            this.pendingHello = { resolve, reject, timer };
+            this.send(type, data);
+        });
+    }
+
+    failHello(err) {
+        const p = this.pendingHello;
+        this.pendingHello = null;
+        if (p) { clearTimeout(p.timer); p.reject(err); }
     }
 
     dispatch(raw) {
@@ -85,11 +126,10 @@ export class Connection {
             this.attempt = 0;
             this.statusFn('online');
             this.syncClock();
-            if (this.pendingHello) { this.pendingHello.resolve(msg.data); this.pendingHello = null; }
+            if (this.pendingHello) { clearTimeout(this.pendingHello.timer); this.pendingHello.resolve(msg.data); this.pendingHello = null; }
         }
         if (msg.type === messageType.error && this.pendingHello && (msg.data.code === 'badName' || msg.data.code === 'resumeFailed')) {
-            this.pendingHello.reject(Object.assign(new Error(msg.data.message), { code: msg.data.code }));
-            this.pendingHello = null;
+            this.failHello(Object.assign(new Error(msg.data.message), { code: msg.data.code }));
             if (msg.data.code === 'resumeFailed') { remove(storageKeys.resumeToken, 'session'); }
         }
         if (this.waiters && this.waiters.size) {
@@ -109,26 +149,26 @@ export class Connection {
     /** Connects (if needed) and says hello with a name. Resolves with the welcome data. */
     async hello(name) {
         if (this.isOpen() && this.userId) return { userId: this.userId, name: this.name };
-        if (!this.isOpen()) await this.open();
-        return new Promise((resolve, reject) => {
-            this.pendingHello = { resolve, reject };
-            this.send(messageType.hello, { name });
-        });
+        this.stopRetry();
+        await this.ensureOpen();
+        return this.greet(messageType.hello, { name });
     }
 
     /** Connects and resumes a session from sessionStorage. */
     async resume() {
         const token = this.resumeToken;
         if (!token) throw Object.assign(new Error('no session'), { code: 'resumeFailed' });
-        if (!this.isOpen()) await this.open();
-        return new Promise((resolve, reject) => {
-            this.pendingHello = { resolve, reject };
-            this.send(messageType.resume, { resumeToken: token });
-        });
+        await this.ensureOpen();
+        return this.greet(messageType.resume, { resumeToken: token });
+    }
+
+    stopRetry() {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
     }
 
     scheduleReconnect() {
-        clearTimeout(this.retryTimer);
+        if (this.retryTimer) return;            // one lost socket can report itself twice (error, then close)
         this.statusFn('reconnecting');
         const list = consts.reconnectBackoffMs;
         const delay = list[Math.min(this.attempt, list.length - 1)];
@@ -137,20 +177,25 @@ export class Connection {
     }
 
     async reconnectNow() {
-        clearTimeout(this.retryTimer);
-        if (this.isOpen() || !this.wanted) return;
+        this.stopRetry();
+        const busy = this.socket && this.socket.readyState <= WebSocket.OPEN;       // open, or connecting right now
+        if (busy || !this.wanted || this.reconnecting) return;
+        this.reconnecting = true;
         try {
             await this.resume();
         } catch (e) {
             if (e && e.code === 'resumeFailed') { this.wanted = false; this.statusFn('expired'); return; }
-            if (this.wanted && !this.isOpen()) this.scheduleReconnect();
+            if (this.wanted && !this.socket) this.scheduleReconnect();       // else its close event does it
+        } finally {
+            this.reconnecting = false;
         }
     }
 
     /** Leave networking completely (single player). */
     close() {
         this.wanted = false;
-        clearTimeout(this.retryTimer);
+        this.stopRetry();
+        this.failHello(new Error('The connection was closed.'));
         const s = this.socket;
         this.socket = null;
         this.userId = null;

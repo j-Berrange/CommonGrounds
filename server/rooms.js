@@ -169,6 +169,7 @@ export class Rooms {
         if (r.hostId !== plr.userId) return this.error(plr, 'Only the host can start the game.');
         if (r.phase !== 'lobby') return this.error(plr, 'The game is already running.');
         if (r.players.size !== 2) return this.error(plr, 'You need 2 players to start.');
+        if (!r.packIds.length) return this.error(plr, texts.noActivePacks);
         r.deck = new Deck(r.deck.packs, r.packIds);
         r.phase = 'searching';
         for (const id of r.players.keys()) { r.held.set(id, null); r.history.set(id, []); }

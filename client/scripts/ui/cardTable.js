@@ -97,6 +97,8 @@ export class CardTable {
             const c = this.cards[slot];
             if (!c) continue;
             interrupt(c.el);
+            c.el.style.opacity = '1';           // it may have been stopped while it was still fading in
+            c.el.classList.remove('lifted');
             c.el.style.width = `${w}px`;
             c.el.style.height = `${this.slotH(slot)}px`;
             c.el.style.transform = this.slotT(slot);

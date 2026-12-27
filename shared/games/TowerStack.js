@@ -116,6 +116,16 @@ export class TowerStack extends Minigame {
         return { score: this.count, done: this.done, perfects: this.perfects, width: Math.round(this.top().w * 100) / 100 };
     }
 
+    saveOwn() {
+        const { blocks, count, perfects, streak, done, missed, spawnAt, fromLeft } = this;
+        return { blocks, count, perfects, streak, done, missed, spawnAt, fromLeft };
+    }
+
+    loadOwn(saved) {
+        Object.assign(this, saved);
+        this.scores[this.playerIndex] = this.count;
+    }
+
     validateReport(playerIndex, r) {
         const isInt = (v) => Number.isInteger(v) && v >= 0;
         if (!isInt(r.score) || !isInt(r.perfects) || typeof r.done !== 'boolean') return false;

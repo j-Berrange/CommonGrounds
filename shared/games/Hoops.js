@@ -270,6 +270,17 @@ export class Hoops extends Minigame {
         return { score: this.total, done: this.done, round: this.round, shots: this.shots, baskets: this.baskets };
     }
 
+    saveOwn() {
+        const { round, base, roundStart, roundLen, total, shots, baskets, done, roundBaskets, hoopPhase } = this;
+        return { round, base, roundStart, roundLen, total, shots, baskets, done, roundBaskets, hoopPhase };
+    }
+
+    /** A ball that was in the air is not saved: it is back at the start, and its shot counts. */
+    loadOwn(saved) {
+        Object.assign(this, saved);
+        this.scores[this.playerIndex] = this.total;
+    }
+
     getHud() {
         return this.round > 0 ? `Sudden death ${this.round}` : null;
     }

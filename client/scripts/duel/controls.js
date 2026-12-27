@@ -36,6 +36,8 @@ export class Controls {
         this.cleanups = [];
         this.enabled = false;
         this.keysDown = new Set();
+        this.realtime = meta.kind === 'realtime';    // elsewhere a button is a single press, never "held"
+        this.syncers = [];                           // send the state of one stick or button, if it is held
 
         strip.replaceChildren();
         this.left = this.group('left');
@@ -79,9 +81,14 @@ export class Controls {
         this.cleanups.push(() => el.removeEventListener(type, own, opts));
     }
 
+    /**
+     * While off, sticks and buttons still follow the fingers and keys, but nothing is sent. Turned on again,
+     * the ones that are held are sent (GO, or the end of a pause: the server let go of everything).
+     */
     setEnabled(on) {
+        if (on === this.enabled) return;
         this.enabled = on;
-        if (!on) this.releaseAll();
+        if (on) for (const sync of this.syncers) sync();
     }
 
     /**
@@ -286,6 +293,7 @@ export class Controls {
             last = { x: fx, y: fy };
             this.send({ id: c.id, x: fx, y: fy }, move);
         };
+        if (this.realtime) this.syncers.push(() => { if (last.x || last.y) this.send({ id: c.id, ...last }); });
 
         if (this.isTouch) {
             const stick = document.createElement('div');
@@ -356,6 +364,7 @@ export class Controls {
             if (btn) btn.classList.toggle('down', on);
             this.send({ id: c.id, down: on });
         };
+        if (this.realtime) this.syncers.push(() => { if (down) this.send({ id: c.id, down: true }); });
         let btn = null;
         if (this.isTouch) {
             btn = document.createElement('button');

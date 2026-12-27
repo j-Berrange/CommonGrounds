@@ -81,7 +81,7 @@ export class LobbyModal {
     }
 
     /** Room view: code, player list, Start (host, 2 players) or "Waiting for host". */
-    setRoom({ code, players, hostId, youId }) {
+    setRoom({ code, players, packIds, hostId, youId }) {
         this.codeText.textContent = code;
         this.playerList.replaceChildren();
         for (const p of players) {
@@ -94,7 +94,9 @@ export class LobbyModal {
             this.playerList.appendChild(li);
         }
         const isHost = hostId === youId;
-        this.startButton.disabled = !(isHost && players.length === 2);
-        this.startButton.textContent = isHost ? (players.length === 2 ? 'Start' : 'Start (waiting for a player)') : 'Waiting for host';
+        const noPacks = !packIds.length;
+        this.startButton.disabled = !(isHost && players.length === 2 && !noPacks);
+        this.startButton.textContent = !isHost ? 'Waiting for host'
+            : players.length !== 2 ? 'Start (waiting for a player)' : noPacks ? 'Start (switch a pack on)' : 'Start';
     }
 }
