@@ -18,6 +18,9 @@ import { TowerStack } from './TowerStack.js';
 import { DotsAndBoxes } from './DotsAndBoxes.js';
 import { PenaltyShootout } from './PenaltyShootout.js';
 import { BillionaireQuiz } from './BillionaireQuiz.js';
+import { FactBlitz } from './FactBlitz.js';
+import { ClosestGuess } from './ClosestGuess.js';
+import { EmojiRiddle } from './EmojiRiddle.js';
 
 export const MINIGAMES = [
     QuickDraw,
@@ -35,5 +38,8 @@ export const MINIGAMES = [
     TowerStack,
     DotsAndBoxes,
     PenaltyShootout,
-    BillionaireQuiz
+    BillionaireQuiz,
+    FactBlitz,
+    ClosestGuess,
+    EmojiRiddle
 ];

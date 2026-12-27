@@ -121,6 +121,19 @@ Extra files for duel games (sounds, images, levels) go here, one folder per game
 
 The questions of the Billionaire Quiz duel are in `shared/games/quiz/questions.js`, one line each: `['Question?', 'Right answer', 'Wrong', 'Wrong', 'Wrong']`. The right answer always comes first in the file; the game shuffles the answers. A question can be up to 110 characters and an answer up to 30. The server checks the list when it starts: if a line is wrong, it logs which one and leaves the quiz out of the duels. Restart the server after a change (`npm run dev` does that by itself).
 
+### Facts, guesses and riddles
+
+Three more duels have their own list in `shared/games/quiz/`. Each works like the quiz list: one line per entry, checked when the server starts (format, lengths, duplicates), and a wrong line is logged and leaves that game out of the duels.
+
+**Fact Blitz: `facts.js`** has two lists. A duel takes 7 or 8 questions from each.
+
+- `TRUE_FALSE`: `['A true statement.', true]` or `['A false statement.', false, 'What is true instead.']`. A statement can be up to 100 characters, the correction (shown after the answer) up to 60. Between 40% and 60% of the statements must be true.
+- `HIGHER_LOWER`: `['Which is taller?', 'Eiffel Tower', 330, 'Statue of Liberty', 93, 'm']`: question (up to 50), thing (up to 28), its value, other thing, its value, unit (up to 12, may be empty). The higher value wins, except for the questions in `LOWER_WINS` ("Which came first?"). The unit `'year'` shows a plain year. The two values may not be equal.
+
+**Closest Guess: `guesses.js`**: `['How many keys does a piano have?', 88, 20, 200, 1, 'keys']`: question (up to 110), answer, lowest and highest value of the slider, step, unit (up to 16). The slider needs 15 to 1000 steps. The answer may not be near the middle (45% to 55% of the slider) or in the outer 5%, because that gives it away.
+
+**Emoji Riddle: `riddles.js`**: `['🦁👑', 'THE LION KING', 'Film']`: 1 to 5 emojis, the answer, the category that is shown as a hint (up to 12). An answer has only A-Z and single spaces, 4 to 14 letters, and no word longer than 10. Only use emojis from Emoji 12 (2019) or earlier, and no flags, skin tones or joined emojis: older phones and Windows do not draw them.
+
 ### Sounds and music
 
 Sound effects and music play on the main screen and in duels. Everything is mixed low, because players are usually on a video call, and the music is far below speech.

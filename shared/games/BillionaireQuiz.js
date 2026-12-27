@@ -8,7 +8,7 @@
 // first answer decides (right = win, wrong = lose).
 
 import { Minigame } from './Minigame.js';
-import { text, roundRect, FONT } from './util/draw.js';
+import { text, roundRect, fitText, GOOD, BAD } from './util/draw.js';
 import { QUESTIONS, checkQuestions } from './quiz/questions.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -23,29 +23,6 @@ const SUDDEN_LEAD_MS = 2000;    // "Sudden death" is announced this long before 
 const PAD = 30, BOX_W = 540 - 2 * PAD;
 const Q_Y = 84, Q_H = 316;
 const A_Y = 424, A_H = 104, A_PITCH = 120;
-
-const GOOD = '#2fa66a', BAD = '#d64545';
-
-/** Splits str into lines no wider than maxW in the current font. */
-function wrap(ctx, str, maxW) {
-    const lines = [];
-    let line = '';
-    for (const word of str.split(' ')) {
-        const next = line ? `${line} ${word}` : word;
-        if (line && ctx.measureText(next).width > maxW) { lines.push(line); line = word; } else line = next;
-    }
-    if (line) lines.push(line);
-    return lines;
-}
-
-/** The largest size (from max down to min) at which str fits in w and in maxLines lines. */
-function fitText(ctx, str, w, maxLines, max, min, weight) {
-    for (let size = max; ; size -= 2) {
-        ctx.font = `${weight} ${size}px ${FONT}`;
-        const lines = wrap(ctx, str, w);
-        if (size <= min || (lines.length <= maxLines && lines.every(l => ctx.measureText(l).width <= w))) return { size, lines };
-    }
-}
 
 export class BillionaireQuiz extends Minigame {
     static meta = {
