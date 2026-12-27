@@ -134,7 +134,9 @@
 //                              the bot send a random input built from meta.controls.
 //   getHud()                   short status line for the top bar, e.g. "Round 2 of 3".
 //   onPause() / onResume()     client: the duel was paused / resumed (stop audio etc.).
-//   static customControls(api) build unusual controls yourself (api = see controls.js).
+//   static customControls(api) build unusual controls yourself (api = see controls.js). Send the position of
+//                              something that keeps moving with api.send(input, true): those are limited to
+//                              one per consts.duelMoveEveryMs, so a fast screen cannot flood the server.
 // ---------------------------------------------------------------------------------------
 
 import { makeRng } from './util/random.js';
