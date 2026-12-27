@@ -268,6 +268,11 @@ export class Minigame {
     /** Solo games: { score, done, ... } shown to the opponent and reported to the server. */
     getProgress() { return null; }
 
+    /** Solo games, client: everything of the own run that must survive a page reload, as plain JSON. */
+    saveOwn() { return null; }
+    /** Solo games, client: go on from a saveOwn() result (after init(), before the first snapshot). */
+    loadOwn(saved) { }
+
     /** Server, solo games: a report arrived. Default: keep it if plausible and copy its score. */
     onReport(playerIndex, report) {
         if (!report || typeof report !== 'object') return;

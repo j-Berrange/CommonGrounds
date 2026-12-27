@@ -154,7 +154,8 @@ wss.on('connection', (socket) => {
         if (plr.socket && plr.socket !== socket) {
             const old = plr.socket;
             old.replaced = true;
-            try { old.terminate(); } catch (e) { /* ignore */ }
+            // its own close code: if that socket is another tab, the tab must not reconnect and take over again
+            try { old.close(consts.closeReplaced, 'replaced'); } catch (e) { /* ignore */ }
         }
         plr.socket = socket;
         plr.connected = true;

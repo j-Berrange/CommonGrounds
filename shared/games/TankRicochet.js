@@ -203,7 +203,7 @@ export class TankRicochet extends Minigame {
         this.playMs = 0;
         this.tanks = [{ ...this.spawns[0] }, { ...this.spawns[1] }];
         this.aimA = [-Math.PI / 2, Math.PI / 2];
-        this.stick = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
+        // this.stick stays: a stick that is still held sends nothing new
         this.armed = [false, false];
         this.bullets = [];
         this.nextFire = [0, 0];
@@ -234,6 +234,7 @@ export class TankRicochet extends Minigame {
                 return;
             }
             case 'aim': {
+                if (input.cancel) { this.armed[playerIndex] = false; return; }      // connection lost: not a shot
                 if (!fin(input.x) || !fin(input.y)) return;
                 const x = clamp(input.x, -1, 1), y = clamp(input.y, -1, 1), m = Math.hypot(x, y);
                 if (m > 0.2) { this.aimA[playerIndex] = Math.atan2(y, x); this.aimMode[playerIndex] = 'stick'; }

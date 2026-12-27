@@ -10,6 +10,7 @@ import { makeRng, randomSeed } from '../shared/games/util/random.js';
 // simulation with it, so a fresh state matters more than bandwidth
 const SNAPSHOT_MS = { realtime: 1000 / 30, predict: 1000 / 60 - 1, turn: 1000 / 15, event: 1000 / 20, solo: 200 };
 const MAX_STEPS_PER_TICK = 10;
+const EARLY_INPUT_MS = 500;     // an input this long before GO is kept and applied at GO
 
 // ---------------------------------------------------------------------------------------
 // Registry checks and preparation (startup)
@@ -128,9 +129,9 @@ export class DuelRunner {
         this.startAt = null;
         this.started = false;          // the 60 Hz loop is running
         this.ended = false;
-        this.paused = null;            // { index, since, secondsLeft }
+        this.paused = null;            // { since } while at least one player is offline
+        this.away = new Map();         // player index -> { name, secondsLeft, timer }: everyone who is offline
         this.timer = null;
-        this.pauseTimer = null;
         this.readyTimer = null;
         this.lastTick = 0;
         this.acc = 0;
@@ -142,6 +143,7 @@ export class DuelRunner {
         this.predict = this.meta.kind === 'realtime' && !!this.meta.predict;
         this.ack = [0, 0];             // predict: last input seq applied per player (sent with each state)
         this.queue = [];               // predict: inputs stamped with a game time still ahead of the server
+        this.early = [];               // inputs from GO on a client whose clock is a few ms ahead of the first tick
     }
 
     async init() {
@@ -206,12 +208,19 @@ export class DuelRunner {
         const now = this.clock();
         if (this.paused) { this.lastTick = now; return; }
         if (now < this.startAt) { this.lastTick = now; return; }
-        if (!this.started) { this.started = true; this.lastTick = this.startAt; }
+        if (!this.started) {
+            this.started = true;
+            this.lastTick = this.startAt;
+            for (const args of this.early.splice(0)) this.input(...args);
+            if (this.ended) return;
+        }
         this.acc += now - this.lastTick;
         this.lastTick = now;
         const dt = consts.duelTickMs;
         let steps = 0;
-        while (this.acc >= dt && steps < MAX_STEPS_PER_TICK) {
+        // solo games do not simulate here, so after a stall their clock can simply catch up
+        const most = this.meta.kind === 'solo' ? Infinity : MAX_STEPS_PER_TICK;
+        while (this.acc >= dt && steps < most) {
             this.acc -= dt;
             steps++;
             if (this.predict) {
@@ -224,7 +233,13 @@ export class DuelRunner {
             }
             if (this.checkEnd()) return;
         }
-        if (steps === MAX_STEPS_PER_TICK) this.acc = 0;   // never spiral after a long stall
+        if (this.acc >= dt) {
+            // never spiral after a long stall: skip that time, and tell the clients that the game clock moved
+            this.startAt += this.acc;
+            this.game.startAt = this.startAt;
+            this.acc = 0;
+            this.sendResumed();
+        }
         this.maybeSnapshot(now);
     }
 
@@ -279,9 +294,13 @@ export class DuelRunner {
     }
 
     input(i, input, seq, at) {
-        if (this.ended || !this.started || this.paused) return;
+        if (this.ended || this.paused) return;
         if (!input || typeof input !== 'object' || Array.isArray(input)) return;
         if (this.meta.kind === 'solo') return;
+        if (!this.started) {
+            if (this.startAt && this.clock() >= this.startAt - EARLY_INPUT_MS && this.early.length < 40) this.early.push([i, input, seq, at]);
+            return;
+        }
         // rate limit per player
         const w = this.inputWindow[i];
         const now = this.clock();
@@ -319,36 +338,65 @@ export class DuelRunner {
         this.checkEnd();
     }
 
+    /** Player i went offline. The duel waits until nobody is offline; each one has their own grace time. */
     pause(i, waitingName) {
-        if (this.ended || this.paused) return;
-        this.paused = { index: i, since: this.clock(), secondsLeft: Math.round(consts.duelGraceMs / 1000), name: waitingName };
-        const other = i === 0 ? 1 : 0;
-        const announce = () => this.send(other, 'duelPaused', { waitingFor: waitingName, secondsLeft: this.paused.secondsLeft });
-        announce();
-        this.pauseTimer = setInterval(() => {
-            if (!this.paused) return;
-            this.paused.secondsLeft -= 1;
-            if (this.paused.secondsLeft <= 0) { this.forfeit(i); return; }
-            announce();
+        if (this.ended || this.away.has(i)) return;
+        const gone = { name: waitingName, secondsLeft: Math.round(consts.duelGraceMs / 1000), timer: null };
+        this.away.set(i, gone);
+        if (!this.paused) {
+            this.paused = { since: this.clock() };
+            this.queue = [];
+            this.early = [];
+            for (const p of [0, 1]) this.releaseInputs(p);
+        }
+        this.announceAway(i);
+        gone.timer = setInterval(() => {
+            gone.secondsLeft -= 1;
+            if (gone.secondsLeft <= 0) { this.forfeit(i); return; }
+            this.announceAway(i);
         }, 1000);
     }
 
+    /** Tells the other player how long the duel still waits for player i. */
+    announceAway(i) {
+        const gone = this.away.get(i);
+        if (gone) this.send(i === 0 ? 1 : 0, 'duelPaused', { waitingFor: gone.name, secondsLeft: gone.secondsLeft });
+    }
+
+    /** Player i is back (also after a drop that the server never noticed). */
     resume(i) {
-        if (this.ended || !this.paused || this.paused.index !== i) return;
-        clearInterval(this.pauseTimer);
+        if (this.ended) return;
+        const gone = this.away.get(i);
+        if (!gone) { this.releaseInputs(i); return; }
+        clearInterval(gone.timer);
+        this.away.delete(i);
+        if (this.away.size) { this.announceAway(i === 0 ? 1 : 0); return; }     // still waiting for the other one
         const shift = this.clock() - this.paused.since;
         this.paused = null;
         if (this.startAt) {
-            if (this.started || this.clock() > this.startAt - consts.duelCountdownLeadMs) {
-                this.startAt += shift;
-                this.game.startAt = this.startAt;
-            }
+            this.startAt += shift;
+            this.game.startAt = this.startAt;
             this.lastTick = this.clock();
-        } else if (this.readySet.size >= 2) {
+        } else if (this.readySet.size >= 2 || this.clock() >= this.readyBy) {   // readyTimer does nothing during a pause
             this.scheduleStart();
         }
-        for (const k of [0, 1]) this.send(k, 'duelResumed', { startAt: this.startAt, waitingFor: null, secondsLeft: 0 });
+        this.sendResumed();
         this.maybeSnapshot(this.clock(), true);
+    }
+
+    /** The game runs, and its clock may have moved. */
+    sendResumed() {
+        for (const k of [0, 1]) this.send(k, 'duelResumed', { startAt: this.startAt, waitingFor: null, secondsLeft: 0 });
+    }
+
+    /** Lets go of every stick and button of player i. Their client sends again what is really held. */
+    releaseInputs(i) {
+        if (!this.game || this.meta.kind !== 'realtime') return;
+        this.queue = this.queue.filter(q => q.i !== i);
+        for (const c of this.meta.controls) {
+            if (c.type === 'button') this.safe(() => this.game.onInput(i, { id: c.id, down: false, cancel: true }));
+            else if (c.type === 'joystick') this.safe(() => this.game.onInput(i, { id: c.id, x: 0, y: 0, cancel: true }));
+        }
     }
 
     forfeit(i) {
@@ -364,9 +412,9 @@ export class DuelRunner {
 
     cleanup() {
         clearInterval(this.timer);
-        clearInterval(this.pauseTimer);
+        for (const gone of this.away.values()) clearInterval(gone.timer);
         clearTimeout(this.readyTimer);
-        this.timer = this.pauseTimer = this.readyTimer = null;
+        this.timer = this.readyTimer = null;
     }
 
     destroy() {

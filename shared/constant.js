@@ -22,6 +22,8 @@ const consts = Object.freeze({
     heartbeatMs: 25000,
     resumeGraceMs: 120000,
     duelGraceMs: 15000,
+    closeReplaced: 4001,           // WebSocket close code: the same session was opened in another tab
+    connectTimeoutMs: 10000,       // client: connecting, and waiting for the server's welcome
     reconnectBackoffMs: [500, 1000, 2000, 4000, 8000],
     clockSyncPings: 5,
 

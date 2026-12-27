@@ -7,6 +7,7 @@ import { flow, EASE, wait, reducedMotion } from '../ui/motion.js';
 import { Controls, isTouchDevice } from './controls.js';
 import { NetSync } from './netSync.js';
 import { MoveThrottle } from './moveThrottle.js';
+import { keepOwn, readOwn } from '/shared/games/util/keep.js';
 import { DUEL_SOUNDS } from '../audio/sounds.js';
 import { primeAudio, preload, play, GameSound, startDuelMusic, startMenuMusic, stopMusic, audioLog, audioState } from '../audio/audio.js';
 
@@ -112,6 +113,7 @@ export class DuelScreen {
     // ------------------------------------------------------------------ intro (11.1 step 2)
     /** Shows the intro, loads the game + assets, then sends duelReady. */
     async intro(data, { resume = null } = {}) {
+        if (resume && resume.startAt && this.keepsOwnRun(data)) { this.continueSolo(data, resume); return; }
         this.destroyGame();
         this.active = true;
         this.ended = false;
@@ -175,6 +177,10 @@ export class DuelScreen {
                 audioContext: () => primeAudio()
             };
             await game.loadAssets(api);
+            if (resume && G.meta.kind === 'solo') {         // page reload: only this device knows the own run
+                const own = readOwn(this.ownTag(data));
+                if (own) try { game.loadOwn(own); } catch (e) { console.error('loadOwn failed', e); }
+            }
             if (token !== this.token) { game.destroy(); return; }
             this.game = game;
             game.snd = this.snd = new GameSound();
@@ -182,7 +188,7 @@ export class DuelScreen {
             // prediction: this client runs the simulation too and corrects it with the server's state
             this.predict = G.meta.kind === 'realtime' && !!G.meta.predict;
             this.simTime = 0;
-            this.seq = 0;
+            this.seq = resume && Array.isArray(resume.ack) ? Number(resume.ack[data.playerIndex]) || 0 : 0;   // the server counts on
             this.inputLog = [];
             // timeline for drawing: auth = server states (exact past), pred = predicted ticks after the newest one
             this.tl = { auth: [], pred: [], lastSt: -1, w: {}, lag: null, ages: [], past: 0, authS: null, evS: null, heard: [] };
@@ -210,12 +216,37 @@ export class DuelScreen {
             // after a reconnect the server sends the room state (still paused) and THEN resumes the duel;
             // that duelResumed usually arrives while the game is loading, so it beats the snapshot
             const ev = this.pauseEvent;
+            if (this.game && this.G.meta.kind === 'solo') this.game.elapsedMs = resume.elapsedMs;      // Hoops: a new round starts now
             if (resume.snapshot && this.game) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot, ack: resume.ack });
             const startAt = ev && !ev.on && ev.d && ev.d.startAt ? ev.d.startAt : resume.startAt;
             if (startAt) this.start(startAt, { skipCountdown: this.conn.serverNow() > startAt });
             if (ev ? ev.on : resume.paused) this.setPaused(true, ev && ev.on ? ev.d : {});
             else this.setPaused(false);
         }
+    }
+
+    // ------------------------------------------------------------------ solo games: the own run lives here
+    ownTag(data) { return `solo ${data.gameId} ${data.seed} ${data.playerIndex}`; }
+
+    /** Is the duel that the server resumes the solo game that still runs on this screen? */
+    keepsOwnRun(data) {
+        return this.active && !this.ended && !!this.game && !!this.startAt && this.G.meta.kind === 'solo'
+            && this.ownTag(this.data) === this.ownTag(data);
+    }
+
+    /** After a dropped connection: go on with the same game, only the clock and the opponent are new. */
+    continueSolo(data, resume) {
+        this.data = data;
+        this.lastReportAt = 0;
+        this.reportedDone = false;          // the last report may have been lost
+        if (resume.snapshot) this.onState({ t: resume.elapsedMs, cap: this.cap, s: resume.snapshot });
+        if (resume.paused) this.setPaused(true);         // duelResumed or duelPaused follows
+        else this.onResumed({ startAt: resume.startAt });
+    }
+
+    /** The connection is gone. A solo game stops, because the server stops the clock for both players. */
+    onOffline() {
+        if (this.active && !this.ended && this.game && this.startAt && this.G.meta.kind === 'solo') this.setPaused(true);
     }
 
     /**
@@ -279,24 +310,32 @@ export class DuelScreen {
         if (this.startBtn) { this.startBtn.disabled = true; this.startBtn.textContent = 'Ready'; }
         if (this.game) this.game.startAt = startAt;
         const o = this.overlay;
+        const token = this.countdown = {};          // a newer start() replaces a countdown that still runs
         if (skipCountdown) {
             o.replaceChildren();
             o.className = 'duel-overlay clear';
             if (this.controls) this.controls.setEnabled(true);
             return;
         }
+        if (this.controls) this.controls.setEnabled(false);
         const run = async () => {
-            const until = (t) => new Promise(r => setTimeout(r, Math.max(0, t - this.conn.serverNow())));
+            const until = async (t) => {
+                let ms;
+                while ((ms = t - this.conn.serverNow()) > 0) await new Promise(r => setTimeout(r, ms));
+            };
+            // a pause stops the countdown; onResumed() starts it again
+            const stopped = () => !this.active || this.ended || this.paused || this.countdown !== token;
             await until(startAt - 3000);
-            if (!this.active || this.startAt !== startAt) return;
+            if (stopped()) return;
             o.className = 'duel-overlay dim';
             const num = el('div', 'duel-count', '');
             o.replaceChildren(num);
             for (const label of ['3', '2', '1', 'GO']) {
                 const when = label === 'GO' ? startAt : startAt - Number(label) * 1000;
                 await until(when);
-                if (!this.active || this.startAt !== startAt) return;
+                if (stopped()) return;
                 num.textContent = label;
+                if (label !== 'GO' && this.conn.serverNow() - when > 500) continue;      // started again half way
                 play(label === 'GO' ? 'count-go' : 'count-beep');
                 if (label === 'GO') {
                     o.className = 'duel-overlay clear';
@@ -307,7 +346,7 @@ export class DuelScreen {
                 }
             }
             await wait(450);
-            if (this.startAt === startAt && !this.ended && num.isConnected) {
+            if (this.countdown === token && !this.ended && num.isConnected) {
                 flow([{ el: num, keyframes: [{ opacity: 0, transform: 'scale(.9)' }], duration: 220, easing: EASE.in }]).then(() => num.remove());
             }
         };
@@ -613,6 +652,7 @@ export class DuelScreen {
                 this.paused = true;
                 this.pausedElapsed = this.elapsed();
                 this.moves.clear();
+                this.inputLog = [];             // the server drops what it has not applied yet
                 if (this.controls) this.controls.setEnabled(false);
                 try { this.game && this.game.onPause(); } catch (e) { /* ignore */ }
                 if (this.snd) this.snd.setMuted(true);
@@ -652,6 +692,11 @@ export class DuelScreen {
             if (this.game) this.game.startAt = d.startAt;
         }
         this.setPaused(false);
+        if (d.startAt && !this.ended) {
+            // during the countdown: count down to the new time
+            const counting = this.conn.serverNow() < d.startAt;
+            if (counting || this.game) this.start(d.startAt, { skipCountdown: !counting });
+        }
         if (this.net) this.net.clear();
     }
 
@@ -677,7 +722,8 @@ export class DuelScreen {
             { el: big, keyframes: [{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], duration: 380, easing: EASE.out },
             { el: sub, keyframes: [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], duration: 300, easing: EASE.out }
         ]);
-        await wait(consts.duelResultHoldMs);
+        // time to read, not an animation: wait() would skip it with reduced motion
+        await new Promise(r => setTimeout(r, consts.duelResultHoldMs));
     }
 
     /** Flows the duel screen away (the table comes back underneath). */
@@ -825,5 +871,7 @@ export class DuelScreen {
         if (doneNow) this.reportedDone = true;
         if (!p.done) this.reportedDone = false;
         this.conn.send(messageType.duelReport, { report: p });
+        const own = this.game.saveOwn();
+        if (own) keepOwn(this.ownTag(this.data), own);
     }
 }

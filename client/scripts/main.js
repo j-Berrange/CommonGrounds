@@ -73,6 +73,7 @@ const state = {
     pullPending: false,
     inDuel: false,
     queuedQuestion: null,
+    packsUnconfirmed: 0,          // host: pack changes the server has not answered yet
     levelPickerOpen: false
 };
 
@@ -123,6 +124,12 @@ const nameOf = (id) => {
     const p = state.room && state.room.players.find(x => x.id === id);
     return p ? p.name : 'Someone';
 };
+
+/** Room view of the lobby modal, from state.room. */
+function renderRoomView() {
+    const { code, players, packIds, hostId } = state.room;
+    modal.setRoom({ code, players, packIds, hostId, youId: youId() });
+}
 
 function counts() {
     if (inRoom()) return state.room.counts || { 1: { left: 0, total: 0 }, 2: { left: 0, total: 0 }, 3: { left: 0, total: 0 } };
@@ -248,7 +255,13 @@ function togglePacks(ids, on) {
         if (!isHost()) { toast('The host picks the packs.', 'info'); return; }
         const next = new Set(state.room.packIds);
         for (const id of ids) on ? next.add(id) : next.delete(id);
-        conn.send(messageType.setPacks, { packIds: [...next] });
+        if (!conn.send(messageType.setPacks, { packIds: [...next] })) { toast('Reconnecting. Try again in a moment.', 'info'); return; }
+        // at once, not when the server answers: the next tap builds on this list
+        state.packsUnconfirmed++;
+        state.room.packIds = [...next];
+        renderPanel();
+        renderRoomView();
+        if (!next.size) toast(texts.noActivePacks, 'info');
         return;
     }
     for (const id of ids) on ? state.active.add(id) : state.active.delete(id);
@@ -308,7 +321,8 @@ function answerSteal(wantsDuel) {
     const done = setBusy(btn, wantsDuel ? 'Starting…' : 'Sending…');
     const answer = conn.waitFor([messageType.duelIntro, messageType.questionOpen, messageType.roomState, messageType.error]);
     conn.send(messageType.stealAnswer, { duel: wantsDuel });
-    answer.then(({ type }) => { done(); if (type === messageType.error) steal.reopen(); })
+    // roomState: a reconnect. If the offer is still open, the answer got lost
+    answer.then(({ type }) => { done(); if (type === messageType.error || type === messageType.roomState) steal.reopen(); })
         .catch((err) => { done(); toast(err.message, 'error'); steal.reopen(); });
 }
 
@@ -422,8 +436,8 @@ function connectedName() {
 
 async function ensureConnected(name) {
     if (conn.isOpen() && conn.userId && conn.name !== name) {
-        if (inRoom()) conn.send(messageType.leaveRoom, {});
-        conn.close();
+        if (inRoom()) { conn.send(messageType.leaveRoom, {}); goSingle(); }     // that room is gone for this page too
+        else conn.close();
     }
     conn.wanted = true;
     await conn.hello(name);
@@ -440,9 +454,9 @@ async function createRoom() {
         await answer;
     } catch (err) {
         toast(err.message || 'Cannot reach the server.', 'error');
-        conn.wanted = false;
     } finally {
         done();
+        if (!inRoom()) conn.close();        // or it keeps reconnecting, and resets the single player table
     }
 }
 
@@ -466,6 +480,7 @@ async function joinRoom() {
         toast(err.message || 'Cannot reach the server.', 'error');
     } finally {
         done();
+        if (!inRoom()) conn.close();
     }
 }
 
@@ -478,7 +493,9 @@ conn.on(messageType.roomState, (s) => {
     state.mode = 'room';
     state.room = { code: s.code, phase: s.phase, hostId: s.hostId, players: s.players, packIds: s.packIds, counts: s.counts, isDebug: s.isDebug };
     state.pullPending = false;
-    modal.setRoom({ code: s.code, players: s.players, hostId: s.hostId, youId: youId() });
+    state.queuedQuestion = null;        // this snapshot is newer
+    state.packsUnconfirmed = 0;
+    renderRoomView();
     renderPanel();
 
     if (s.phase === 'lobby') {
@@ -544,7 +561,7 @@ conn.on(messageType.players, ({ players }) => {
     if (!state.room) return;
     const before = state.room.players.length;
     state.room.players = players;
-    modal.setRoom({ code: state.room.code, players, hostId: state.room.hostId, youId: youId() });
+    renderRoomView();
     renderPanel();
     if (state.room.phase === 'lobby' && players.length > before && isHost()) {
         const joined = players.find(p => p.id !== youId());
@@ -555,8 +572,11 @@ conn.on(messageType.players, ({ players }) => {
 conn.on(messageType.counts, ({ counts: c, packIds }) => {
     if (!state.room) return;
     state.room.counts = c;
-    if (Array.isArray(packIds)) state.room.packIds = packIds;
+    if (state.packsUnconfirmed > 0) state.packsUnconfirmed--;
+    // an answer to an older change must not undo a newer one
+    if (Array.isArray(packIds) && !state.packsUnconfirmed) state.room.packIds = packIds;
     renderPanel();
+    renderRoomView();
     updateDeckLabel();
     if (state.levelPickerOpen) renderLevelRows();
 });
@@ -628,11 +648,13 @@ conn.on(messageType.duelPaused, (d) => duel.onPaused(d));
 conn.on(messageType.duelResumed, (d) => duel.onResumed(d));
 
 conn.on(messageType.duelEnd, async ({ winnerId, winnerName, reason }) => {
+    const data = duel.data;
     const me = duel.data ? duel.data.playerIndex : 0;
     const winnerIndex = winnerId === youId() ? me : (me === 0 ? 1 : 0);
     const names = duel.data ? duel.data.playerNames : [];
     const loserName = names[winnerIndex === 0 ? 1 : 0] || otherName();
     await duel.showResult({ winnerName, winnerIndex, reason, loserName });
+    if (!state.inDuel || duel.data !== data) return;        // a reconnect has already redrawn everything
     // flow back: the table fades in while the duel screen leaves (overlapping)
     doc.cardLayer.classList.remove('hidden');
     interrupt(doc.cardLayer);
@@ -655,11 +677,18 @@ conn.on(messageType.leftRoom, ({ reason }) => {
 
 conn.on(messageType.error, ({ message, kind }) => {
     state.pullPending = false;
+    state.packsUnconfirmed = 0;
     if (message) toast(message, kind || 'error');
 });
 
 conn.onStatus((s) => {
     doc.netBanner.hidden = s !== 'reconnecting';
+    if (s === 'reconnecting') duel.onOffline();
+    if (s === 'replaced') {
+        toast('Your room is now open in another tab.', 'info');
+        modal.close();
+        goSingle();
+    }
     if (s === 'expired') {
         toast('The connection to your room was lost for too long.', 'error');
         goSingle();
@@ -699,7 +728,7 @@ doc.startButton.addEventListener('click', async () => {
         toast(err.message, 'error');
     } finally {
         done({ restoreText: false });
-        if (state.room) modal.setRoom({ code: state.room.code, players: state.room.players, hostId: state.room.hostId, youId: youId() });
+        if (state.room) renderRoomView();
     }
 });
 doc.leaveButton.addEventListener('click', () => {
@@ -811,8 +840,9 @@ async function boot() {
         try {
             await conn.resume();
         } catch (err) {
-            conn.wanted = false;
-            conn.close();
+            // only an expired session is final. After a network problem the normal reconnect goes on
+            if (err.code === 'resumeFailed') conn.close();
+            else if (conn.wanted && !conn.isOpen()) conn.scheduleReconnect();
         } finally {
             loaded();
         }

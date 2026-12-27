@@ -162,6 +162,16 @@ export class MemoryRace extends Minigame {
         return { score: this.pairs, pairs: this.pairs, flips: this.flips, done: this.done, finishedAt: this.finishedAt };
     }
 
+    saveOwn() {
+        const { matched, up, flipBackAt, pairs, flips, done, finishedAt } = this;
+        return { matched, up, flipBackAt, pairs, flips, done, finishedAt };
+    }
+
+    loadOwn(saved) {
+        Object.assign(this, saved);
+        this.scores[this.playerIndex] = this.pairs;
+    }
+
     // ---- server ----
     validateReport(playerIndex, r) {
         const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
